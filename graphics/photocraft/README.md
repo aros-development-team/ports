@@ -14,21 +14,25 @@ rebuilds without re-fetching.
 
 ## How it is built
 
-* The upstream source snapshot (`PHOTOCRAFT_REV` in the mmakefile, a commit
-  on main) is fetched from GitHub with the AROS fetch macro and patched with
-  `photocraft-<version>-aros.diff`.
+* The upstream source snapshot (`PHOTOCRAFT_REV` in the mmakefile, the commit
+  of the release tag) is fetched from GitHub with the AROS fetch macro and
+  patched with `photocraft-<version>-aros.diff`.
 * The crates.io crates that need AROS changes come from the shared crate
   stores: `libc` (the AROS module), `getrandom` (a `getentropy()` backend)
   and `parking_lot_core` (a realtime-clock condition variable) from
-  `tools/crosstools/rust/crates`, and `fontique` (reads font files instead of
-  memory-mapping them, AROS has no `mmap`) from
-  `contrib/development/rust/crates`. Their generated cargo configurations
-  replace the crates.io versions.
+  `tools/crosstools/rust/crates`; `fontique` (reads font files instead of
+  memory-mapping them), `rustix` (its file system calls on the AROS C
+  library), `errno`, `tokio`, `mio` and `socket2` (for `photocraft-cli`),
+  `ring` and the wgpu 30 family from `contrib/development/rust/crates`. Their
+  generated cargo configurations replace the crates.io versions.
+* `eframe-aros` (this directory) replaces eframe, see below.
 * `photocraft-aros` (this directory) is linked into the upstream workspace as
   `apps/photocraft-aros`.
 * `cargo fetch` downloads the remaining crates once into the shared cargo
-  home (`$(PORTSSOURCEDIR)/cargo-home`); this is the one step that needs
-  network access. Builds then run with `--offline`.
+  home (`$(PORTSSOURCEDIR)/cargo-home`): crates.io crates, and the git
+  repositories upstream takes its shared libraries and its egui from
+  (`storytold/craft-libs`, `storytold/egui`, ...). This is the one step that
+  needs network access. Builds then run with `--offline`.
 * `cargo build --release` for the target produces both programs, which are
   copied to the contrib directory with the icon from `icons/`.
 
@@ -38,8 +42,15 @@ patched tree.
 ## The AROS shell
 
 PhotoCraft's desktop app runs its egui interface on eframe (winit windows, a
-wgpu renderer), none of which exists on AROS. `photocraft-aros` drives the
-same interface crate (`photocraft-ui-egui`) directly:
+wgpu renderer). `photocraft-aros` drives the same interface crate
+(`photocraft-ui-egui`) directly. That crate implements `eframe::App` and is
+handed an `eframe::Frame`, so the build replaces eframe with `eframe-aros`:
+the same `App` trait and a `Frame` with no window system and no wgpu render
+state behind it, plus the `egui`, `egui_wgpu` and `wgpu` re-exports. The
+interface crate is compiled unchanged against it and, finding no render
+state, composites documents with its CPU canvas. The shell calls
+`App::raw_input_hook`, `logic` and `ui` once per frame and `on_exit` when it
+leaves:
 
 * `c/aros_shell.c` opens an Intuition window on the default public screen,
   turns its IDCMP messages into plain event records (mouse, wheel, raw keys
@@ -66,28 +77,26 @@ the interface on a machine whose display cannot be watched.
 
 ## What the upstream patch changes
 
-* `crates/ui-egui`: eframe becomes an optional feature (on by default; the
-  desktop and web apps are unchanged). `impl eframe::App` forwards to
-  `PhotocraftApp::shell_logic`, `shell_raw_input_hook` and `shell_ui`, which a
-  shell can call itself; the GPU canvas uses `egui-wgpu` directly (wgpu builds
-  with no backend behind it, so the CPU canvas path is what runs); the file
-  dialog's parent window is a `WindowHandle` alias.
-* `crates/automation`: the MCP server (rmcp, tokio) and the cap-std
-  filesystem capabilities become the features `mcp` and `sandbox` (on by
-  default). Without `sandbox` the same path policy is applied before plain
-  `std::fs` access beneath the configured roots. `photocraft-cli` gets a
-  matching `mcp` feature. AROS builds with `--no-default-features`: there are
-  no sockets in the AROS C library, and cap-std's rustix does not build for
-  the target.
+* `Cargo.toml`: the workspace's `[patch.crates-io]` entry that takes eframe
+  from upstream's egui repository is removed, so that the port's cargo
+  configuration can name `eframe-aros` instead.
+* `crates/automation`: cap-std, which resolves every path with the `*at`
+  family of calls, is not used on AROS; `src/plain_dir.rs` provides the part
+  of its interface the workspace policy needs over `std::fs`. The same path
+  checks run before any access beneath the configured roots; a link below a
+  root that points outside it is not caught.
+* `crates/format`: files are opened with a plain `open()` on AROS, without
+  the non-blocking open and `fcntl(F_SETFL)` used against FIFOs elsewhere.
+* `crates/raster`: the thread that releases the idle scratch pool is not
+  started on AROS. An AROS program ends when its threads have, and this one
+  sleeps in a loop for the life of the process.
 * `crates/text`: `FONTS:TrueType` among the system font directories.
-* `crates/format` and `crates/ui-egui`: AmigaDOS paths. A `VOLUME:` path is
-  absolute already, a bare file name is written without creating "." first,
-  and a file's temporary sibling is named after the last `/` or `:`.
 
 ## Limitations
 
 * The canvas is composited on the CPU and the interface is rasterized in
   software; there is no GPU path.
-* The TCP control channel, the MCP server and HEIF input are not built.
+* HEIF input is not built. `photocraft-cli` is built without its GPU
+  renderer.
 * Images are not exchanged with the clipboard (text is); files dropped on the
   window are not received.

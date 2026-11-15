@@ -152,6 +152,13 @@ fn show_file_dialog(window: &SharedWindow, last_dir: &Rc<RefCell<String>>, reque
             }
             (!paths.is_empty()).then_some(FileDialogAnswer::Paths(paths))
         }
+        FileDialogRequest::Folder { initial_dir } => {
+            let dir = initial_dir.unwrap_or_else(|| last_dir.borrow().clone());
+            win.dir_request("Choose Folder", &dir).map(|d| {
+                *last_dir.borrow_mut() = d.clone();
+                FileDialogAnswer::FolderTo(d)
+            })
+        }
         FileDialogRequest::Save { suggested } => {
             let (dir, file) = (ffi::dir_part(&suggested).to_string(), ffi::file_part(&suggested).to_string());
             let dir = if dir.is_empty() { last_dir.borrow().clone() } else { dir };
@@ -175,8 +182,8 @@ pub fn aros(window: SharedWindow, quit: Rc<Cell<bool>>) -> Services {
     let dialog_window = window.clone();
     let caps_window = window;
     Services {
-        import: Some(Box::new(|name: &str, bytes: &[u8], max_svg_group_depth: usize| {
-            photocraft_io::import_with_svg_group_depth(name, bytes, max_svg_group_depth).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
             let opts = export_options(settings);

@@ -413,7 +413,8 @@ int32_t pc_file_request(struct pc_window *w, int32_t save, int32_t multi, const 
         ASLFR_TitleText, (IPTR)(title ? title : "Select file"),
         ASLFR_InitialDrawer, (IPTR)(dir ? dir : ""),
         ASLFR_InitialFile, (IPTR)(file ? file : ""),
-        ASLFR_DoSaveMode, save ? TRUE : FALSE,
+        ASLFR_DoSaveMode, (save == 1) ? TRUE : FALSE,
+        ASLFR_DrawersOnly, (save == 2) ? TRUE : FALSE,
         ASLFR_DoMultiSelect, (multi && !save) ? TRUE : FALSE,
         ASLFR_DoPatterns, (pattern && pattern[0]) ? TRUE : FALSE,
         ASLFR_InitialPattern, (IPTR)((pattern && pattern[0]) ? pattern : "#?"),
@@ -422,7 +423,13 @@ int32_t pc_file_request(struct pc_window *w, int32_t save, int32_t multi, const 
     if (!req)
         return 0;
     if (AslRequestTags(req, TAG_DONE)) {
-        if (multi && !save && req->fr_NumArgs > 0) {
+        if (save == 2) {
+            /* a drawer was asked for: the path is the drawer itself */
+            if (req->fr_Drawer && req->fr_Drawer[0] && strlen((const char *)req->fr_Drawer) + 1 <= (size_t)outlen) {
+                strcpy(out, (const char *)req->fr_Drawer);
+                count = 1;
+            }
+        } else if (multi && !save && req->fr_NumArgs > 0) {
             LONG i;
             for (i = 0; i < req->fr_NumArgs; i++) {
                 strncpy(path, req->fr_Drawer ? (const char *)req->fr_Drawer : "", sizeof path - 1);

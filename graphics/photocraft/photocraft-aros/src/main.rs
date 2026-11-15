@@ -119,9 +119,11 @@ fn main() {
     let window = Rc::new(window);
     let shared_window: services::SharedWindow = Rc::new(RefCell::new(Some(window.clone())));
     let code = run(&window, shared_window.clone(), options);
+    log::debug!("leaving: the interface has shut down");
     // The services hold the window too; let go before closing it.
     *shared_window.borrow_mut() = None;
     drop(window);
+    log::debug!("leaving: the window is closed, exit {code}");
     std::process::exit(code);
 }
 
@@ -151,6 +153,7 @@ fn run(window: &Rc<ffi::Window>, shared_window: services::SharedWindow, options:
         });
     }
     let quit = Rc::new(Cell::new(false));
+    PhotocraftApp::install_type_reset_hooks(&ctx);
     let mut app = PhotocraftApp::new(Session::new(), services::aros(shared_window, quit.clone()));
     app.integrated_titlebar = false;
     app.custom_titlebar = false;
@@ -161,6 +164,8 @@ fn run(window: &Rc<ffi::Window>, shared_window: services::SharedWindow, options:
         app.open_paths(&options.files);
     }
 
+    // The frame handed to the app: no wgpu render state, so it draws documents on the CPU.
+    let mut eframe_frame = eframe::Frame::new();
     let ppp = 1.0f32;
     let (mut width, mut height) = window.inner_size();
     let mut renderer = raster::Renderer::new(width as usize, height as usize);
@@ -220,12 +225,12 @@ fn run(window: &Rc<ffi::Window>, shared_window: services::SharedWindow, options:
                 info.events.push(ViewportEvent::Close);
             }
         }
-        app.shell_raw_input_hook(&ctx, &mut raw);
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
 
         // The frame.
         let out = ctx.run_ui(raw, |ui| {
-            app.shell_logic(ui.ctx(), None);
-            app.shell_ui(ui, None);
+            eframe::App::logic(&mut app, ui.ctx(), &mut eframe_frame);
+            eframe::App::ui(&mut app, ui, &mut eframe_frame);
         });
         frame += 1;
 
@@ -238,6 +243,8 @@ fn run(window: &Rc<ffi::Window>, shared_window: services::SharedWindow, options:
                     }
                 }
                 OutputCommand::CopyImage(_) => log::info!("copying images to the clipboard is not supported on AROS"),
+                // X11's primary selection; AROS has the one clipboard.
+                OutputCommand::TextSelectionSettled(_) => {}
                 OutputCommand::OpenUrl(url) => {
                     if !ffi::open_url(&url.url) {
                         log::warn!("could not open {}", url.url);
@@ -294,12 +301,14 @@ fn run(window: &Rc<ffi::Window>, shared_window: services::SharedWindow, options:
             && frame >= options.screenshot_frames
         {
             match write_png(path, &renderer) {
-                Ok(()) => eprintln!("photocraft: wrote {path}"),
+                Ok(()) => eprintln!("photocraft: wrote {path} (frame {frame}, {} documents)", app.session.documents().len()),
                 Err(e) => eprintln!("photocraft: screenshot {path}: {e}"),
             }
+            eframe::App::on_exit(&mut app);
             return 0;
         }
         if closing || quit.get() {
+            eframe::App::on_exit(&mut app);
             return 0;
         }
     }

@@ -217,15 +217,25 @@ impl Window {
         unsafe { pc_window_set_title(self.raw, title.as_ptr()) }
     }
 
+    /// Shows an ASL requester for a drawer (modal) and returns the chosen one.
+    pub fn dir_request(&self, title: &str, dir: &str) -> Option<String> {
+        self.request(2, false, title, dir, "", "").into_iter().next()
+    }
+
     /// Shows an ASL file requester (modal) and returns the chosen paths.
     pub fn file_request(&self, save: bool, multi: bool, title: &str, dir: &str, file: &str, pattern: &str) -> Vec<String> {
+        self.request(save as i32, multi, title, dir, file, pattern)
+    }
+
+    /// `mode`: 0 to open files, 1 to save one, 2 to choose a drawer.
+    fn request(&self, mode: i32, multi: bool, title: &str, dir: &str, file: &str, pattern: &str) -> Vec<String> {
         let (title, dir, file, pattern) = (cstring(title), cstring(dir), cstring(file), cstring(pattern));
         let mut out = vec![0u8; 16 * 1024];
         // SAFETY: all strings are NUL-terminated and outlive the call; `out` is `outlen` bytes.
         let n = unsafe {
             pc_file_request(
                 self.raw,
-                save as i32,
+                mode,
                 multi as i32,
                 title.as_ptr(),
                 dir.as_ptr(),

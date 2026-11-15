@@ -1,0 +1,236 @@
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/Cargo.toml photocraft/Cargo.toml
+--- photocraft.orig/Cargo.toml	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/Cargo.toml	2026-11-15 14:19:59.732641013 +0000
+@@ -206,7 +206,6 @@
+ egui_extras = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+-eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/automation/Cargo.toml photocraft/crates/automation/Cargo.toml
+--- photocraft.orig/crates/automation/Cargo.toml	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/automation/Cargo.toml	2026-11-15 14:55:02.966071456 +0000
+@@ -37,7 +37,6 @@
+ # HMAC-SHA256 for the control channel's challenge authentication: the token never crosses the wire (NV-6).
+ hmac = "0.12"
+ sha2 = "0.10"
+-cap-std = "4"
+ clap = { workspace = true }
+ 
+ # Optional native GPU rendering backend
+@@ -45,6 +44,11 @@
+ wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
+ pollster = { version = "1", optional = true }
+ 
++# Not on AROS, whose C library lacks most of the `*at` calls cap-std resolves paths with
++# (`src/plain_dir.rs` stands in).
++[target.'cfg(not(target_os = "aros"))'.dependencies]
++cap-std = "4"
++
+ [dev-dependencies]
+ photocraft-color = { workspace = true }
+ photocraft-geom = { workspace = true }
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/automation/src/lib.rs photocraft/crates/automation/src/lib.rs
+--- photocraft.orig/crates/automation/src/lib.rs	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/automation/src/lib.rs	2026-11-15 14:55:02.965712356 +0000
+@@ -24,6 +24,8 @@
+ pub mod rpc;
+ pub mod security;
+ pub mod server;
++#[cfg(target_os = "aros")]
++mod plain_dir;
+ pub mod workspace;
+ 
+ pub use bridge::BridgeClient;
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/automation/src/plain_dir.rs photocraft/crates/automation/src/plain_dir.rs
+--- photocraft.orig/crates/automation/src/plain_dir.rs	1970-01-01 01:00:00.000000000 +0100
++++ photocraft/crates/automation/src/plain_dir.rs	2026-11-15 15:16:22.080847524 +0000
+@@ -0,0 +1,104 @@
++//! The subset of `cap_std::fs` that [`crate::workspace`] uses, over `std::fs` beneath a root
++//! directory, for AROS: cap-std resolves every path with the `*at` calls (`mkdirat`, `renameat`,
++//! `readlinkat`, …), most of which AROS's C library does not have.
++//!
++//! The request paths handed in have already passed the workspace's own checks (relative, no
++//! `..`, no prefixes), and anything else is refused here again. What this cannot do is stop a
++//! link below the root from pointing outside it.
++
++use std::io;
++use std::path::{Component, Path, PathBuf};
++
++pub use std::fs::OpenOptions;
++
++pub fn ambient_authority() {}
++
++pub struct Dir {
++    root: PathBuf,
++}
++
++pub struct File(std::fs::File);
++
++fn below(root: &Path, path: &Path) -> io::Result<PathBuf> {
++    if path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
++        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "path leaves the automation root"));
++    }
++    let mut full = root.to_path_buf();
++    full.extend(path.components().filter(|c| matches!(c, Component::Normal(_))));
++    Ok(full)
++}
++
++fn open_root(root: PathBuf) -> io::Result<Dir> {
++    if !std::fs::metadata(&root)?.is_dir() {
++        return Err(io::Error::new(io::ErrorKind::NotADirectory, "not a directory"));
++    }
++    Ok(Dir { root })
++}
++
++impl Dir {
++    pub fn open_ambient_dir<P: AsRef<Path>>(path: P, (): ()) -> io::Result<Self> {
++        open_root(std::path::absolute(path.as_ref())?)
++    }
++
++    pub fn open<P: AsRef<Path>>(&self, path: P) -> io::Result<File> {
++        std::fs::File::open(below(&self.root, path.as_ref())?).map(File)
++    }
++
++    pub fn open_with<P: AsRef<Path>>(&self, path: P, options: &OpenOptions) -> io::Result<File> {
++        options.open(below(&self.root, path.as_ref())?).map(File)
++    }
++
++    pub fn open_dir<P: AsRef<Path>>(&self, path: P) -> io::Result<Self> {
++        open_root(below(&self.root, path.as_ref())?)
++    }
++
++    pub fn metadata<P: AsRef<Path>>(&self, path: P) -> io::Result<std::fs::Metadata> {
++        std::fs::metadata(below(&self.root, path.as_ref())?)
++    }
++
++    pub fn symlink_metadata<P: AsRef<Path>>(&self, path: P) -> io::Result<std::fs::Metadata> {
++        std::fs::symlink_metadata(below(&self.root, path.as_ref())?)
++    }
++
++    pub fn create_dir_all<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
++        std::fs::create_dir_all(below(&self.root, path.as_ref())?)
++    }
++
++    pub fn remove_file<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
++        std::fs::remove_file(below(&self.root, path.as_ref())?)
++    }
++
++    pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(&self, from: P, to_dir: &Self, to: Q) -> io::Result<()> {
++        std::fs::rename(below(&self.root, from.as_ref())?, below(&to_dir.root, to.as_ref())?)
++    }
++}
++
++impl File {
++    pub fn metadata(&self) -> io::Result<std::fs::Metadata> {
++        self.0.metadata()
++    }
++
++    pub fn sync_all(&self) -> io::Result<()> {
++        self.0.sync_all()
++    }
++
++    pub fn into_std(self) -> std::fs::File {
++        self.0
++    }
++}
++
++impl io::Read for File {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        self.0.read(buf)
++    }
++}
++
++impl io::Write for File {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        self.0.write(buf)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        self.0.flush()
++    }
++}
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/automation/src/workspace.rs photocraft/crates/automation/src/workspace.rs
+--- photocraft.orig/crates/automation/src/workspace.rs	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/automation/src/workspace.rs	2026-11-15 14:54:56.453289721 +0000
+@@ -4,8 +4,13 @@
+ use std::path::{Component, Components, Path, PathBuf, Prefix};
+ use std::sync::Arc;
+ 
++#[cfg(not(target_os = "aros"))]
+ use cap_std::ambient_authority;
+-use cap_std::fs::{Dir, OpenOptions};
++#[cfg(not(target_os = "aros"))]
++use cap_std::fs::{Dir, File as DirFile, OpenOptions};
++// AROS: cap-std does not build there (see `plain_dir`).
++#[cfg(target_os = "aros")]
++use crate::plain_dir::{Dir, File as DirFile, OpenOptions, ambient_authority};
+ use photocraft_format::atomic::RenameRetry;
+ use serde_json::Value;
+ 
+@@ -79,7 +84,7 @@
+         Ok((bytes, save_path))
+     }
+ 
+-    fn open_read(&self, path: &str) -> Result<(cap_std::fs::File, &RootCapability), AutomationError> {
++    fn open_read(&self, path: &str) -> Result<(DirFile, &RootCapability), AutomationError> {
+         if self.read.is_empty() {
+             return Err(AutomationError::BadRequest(format!("{DENIED}: read authority is absent")));
+         }
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/format/src/read.rs photocraft/crates/format/src/read.rs
+--- photocraft.orig/crates/format/src/read.rs	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/format/src/read.rs	2026-11-15 16:28:44.331157506 +0000
+@@ -44,7 +44,9 @@
+ 
+ /// [`read_file_with`] with a chosen total limit (tests use small ones).
+ fn read_path(path: &Path, chunk: usize, max: u64) -> io::Result<Vec<u8>> {
+-    #[cfg(unix)]
++    // Not on AROS: it has no FIFOs to block on, and its `fcntl(F_SETFL)` fails on files of the
++    // file systems that cannot change an open file's mode.
++    #[cfg(all(unix, not(target_os = "aros")))]
+     let (mut f, metadata) = {
+         use rustix::fs::{Mode, OFlags, open};
+         let fd = open(path, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
+@@ -56,7 +58,7 @@
+         rustix::fs::fcntl_setfl(&f, OFlags::empty()).map_err(io::Error::from)?;
+         (f, metadata)
+     };
+-    #[cfg(not(unix))]
++    #[cfg(any(not(unix), target_os = "aros"))]
+     let (mut f, metadata) = {
+         let f = std::fs::File::open(path)?;
+         let metadata = f.metadata()?;
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/raster/src/scratch.rs photocraft/crates/raster/src/scratch.rs
+--- photocraft.orig/crates/raster/src/scratch.rs	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/raster/src/scratch.rs	2026-11-15 17:06:54.562446257 +0000
+@@ -40,7 +40,9 @@
+ /// Starts the idle-release thread once (off wasm, where there are threads). If the thread
+ /// can't be spawned the pool still works; it is then released only by [`release`].
+ fn start_idle_release() {
+-    #[cfg(not(target_arch = "wasm32"))]
++    // Not on AROS either: a program there ends only when its threads have, and one that sleeps
++    // in a loop for the life of the process would keep it from ever exiting.
++    #[cfg(not(any(target_arch = "wasm32", target_os = "aros")))]
+     {
+         static STARTED: std::sync::Once = std::sync::Once::new();
+         STARTED.call_once(|| {
+diff -ruN -x target -x Cargo.lock -x photocraft-aros -x '*.orig' -x '*.rej' photocraft.orig/crates/text/src/fonts.rs photocraft/crates/text/src/fonts.rs
+--- photocraft.orig/crates/text/src/fonts.rs	2026-11-12 02:55:05.000000000 +0000
++++ photocraft/crates/text/src/fonts.rs	2026-11-15 14:29:18.355095493 +0000
+@@ -984,6 +984,14 @@
+         if let Some(h) = &home {
+             v.push(h.join("Library/Fonts"));
+         }
++    } else if cfg!(target_os = "aros") {
++        // AROS keeps its TrueType fonts under FONTS: (SYS:Fonts); the assign may list several
++        // directories, so the assign itself is scanned rather than SYS:Fonts alone.
++        v.push(PathBuf::from("FONTS:TrueType"));
++        v.push(PathBuf::from("FONTS:"));
++        if let Some(d) = std::env::var_os("PHOTOCRAFT_FONT_DIR") {
++            v.push(PathBuf::from(d));
++        }
+     } else if cfg!(target_os = "windows") {
+         let windir = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
+         v.push(windir.join("Fonts"));

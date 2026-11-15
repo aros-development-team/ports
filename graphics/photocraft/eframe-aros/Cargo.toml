@@ -1,0 +1,29 @@
+[package]
+name = "eframe"
+description = "eframe for AROS: the App and Frame types only, for applications whose AROS shell runs egui itself"
+version = "0.37.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# PhotoCraft's interface crate implements `eframe::App` and takes `eframe::Frame`, but the AROS
+# shell (photocraft-aros) owns the window, the input and the painting, so nothing of eframe's
+# winit/wgpu integration is wanted. This crate stands in for it through [patch.crates-io]: the
+# same types, no window system behind them. The features of the real crate are accepted and do
+# nothing.
+[features]
+default = []
+accesskit = []
+clipboard = []
+default_fonts = ["egui/default_fonts"]
+links = []
+persistence = []
+system_fonts = []
+wayland = []
+x11 = []
+wgpu = ["wgpu_no_default_features"]
+wgpu_no_default_features = []
+
+[dependencies]
+egui = { version = "0.37", default-features = false, features = ["bytemuck"] }
+egui-wgpu = { version = "0.37", default-features = false }

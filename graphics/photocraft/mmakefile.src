@@ -4,10 +4,12 @@
 #   The upstream source snapshot is fetched and patched for AROS, the AROS
 #   shell (photocraft-aros, this directory) is linked into its workspace, the
 #   crates.io crates that need AROS changes come from the shared crate stores
-#   (tools/crosstools/rust/crates and contrib/development/rust/crates), the
-#   rest are downloaded once into the shared cargo home (the one step that
-#   needs network access), and cargo builds the PhotoCraft window program and
-#   the headless photocraft-cli for the target. See README.md.
+#   (tools/crosstools/rust/crates and contrib/development/rust/crates),
+#   eframe-aros (this directory) stands in for eframe, the rest - crates.io
+#   crates and the git repositories upstream depends on - are downloaded once
+#   into the shared cargo home (the one step that needs network access), and
+#   cargo builds the PhotoCraft window program and the headless photocraft-cli
+#   for the target. See README.md.
 
 include $(SRCDIR)/config/aros-contrib.cfg
 -include $(SRCDIR)/tools/crosstools/rust.cfg
@@ -25,10 +27,10 @@ ports-graphics-photocraft :
 
 #MM- ports-graphics-photocraft-quick : ports-graphics-photocraft-build ports-graphics-photocraft-install
 
-# The upstream snapshot: a commit on main (GitHub archives are named after it,
-# and unpack to photocraft-<commit>).
-PHOTOCRAFT_VERSION      := 0.7.0
-PHOTOCRAFT_REV          := c450e755aed5e77fa6d4de7f04996085f5871085
+# The upstream snapshot: the commit of the v$(PHOTOCRAFT_VERSION) tag (GitHub
+# archives are named after it, and unpack to photocraft-<commit>).
+PHOTOCRAFT_VERSION      := 0.23.1
+PHOTOCRAFT_REV          := 45066c48292e92229ada3459a83453439514c83d
 PHOTOCRAFT_REPOSITORY   := https://github.com/storytold/photocraft/archive
 PHOTOCRAFT_SOURCEDIR    := $(PORTSSOURCEDIR)/photocraft
 PHOTOCRAFT_PORTDIR      := $(PORTSDIR)/photocraft
@@ -58,16 +60,20 @@ PHOTOCRAFT_BINDIR    := $(PHOTOCRAFT_TARGETDIR)/$(RUST_TARGET_TRIPLE)/release
     location=$(PHOTOCRAFT_SOURCEDIR) destination=$(PHOTOCRAFT_PORTDIR) \
     excludes="target Cargo.lock apps/photocraft-aros"
 
-# The patched crates from the shared stores (libc, getrandom, parking_lot_core; fontique).
+# The patched crates from the shared stores (libc, getrandom, parking_lot_core;
+# fontique, rustix, errno, tokio, mio, socket2, ring, wgpu 30 and naga 30).
 #MM ports-graphics-photocraft-crates : rust-crates-config contrib-rust-crates-config
 ports-graphics-photocraft-crates :
 	$(Q)$(NOP)
 
 ## cargo configuration ###
 
-# PhotoCraft has no patches of its own beyond the stores'.
+# Beyond the stores' crates: eframe, whose App and Frame types the interface
+# crate is written against, is the window-less one in this directory (the AROS
+# shell runs egui itself).
 %rust_cargo_config mmake=ports-graphics-photocraft-cargo-config file=$(PHOTOCRAFT_CARGO_CONFIG) \
-    targetdir=$(PHOTOCRAFT_TARGETDIR)
+    targetdir=$(PHOTOCRAFT_TARGETDIR) \
+    patches="eframe=$(SRCDIR)/$(CURDIR)/eframe-aros"
 
 # The AROS shell is a workspace member through this link, picked up by the
 # workspace's apps/* glob.

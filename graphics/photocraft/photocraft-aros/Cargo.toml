@@ -21,7 +21,7 @@ name = "PhotoCraft"
 path = "src/main.rs"
 
 [dependencies]
-photocraft-ui-egui = { path = "../../crates/ui-egui", default-features = false }
+photocraft-ui-egui = { workspace = true }
 photocraft-engine = { workspace = true }
 photocraft-io = { workspace = true }
 photocraft-format = { workspace = true }
@@ -29,5 +29,8 @@ photocraft-codecs = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-text = { workspace = true }
 egui = { workspace = true, features = ["default_fonts"] }
+# The App trait the interface implements: on AROS the window-less eframe beside this crate
+# (../eframe-aros), put in place of the real one by the port's cargo configuration.
+eframe = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }

@@ -71,6 +71,7 @@ impl Input {
                     delta: vec2(ev.wheel_x as f32, ev.wheel_y as f32),
                     phase: TouchPhase::Move,
                     modifiers: mods,
+                    source: egui::MouseWheelSource::Wheel,
                 });
             }
             ffi::EV_KEY => self.key(ev, mods),

@@ -91,7 +91,9 @@ $(PHOTOCRAFT_SRCDIR)/apps/photocraft-aros :
 #MM     ports-graphics-photocraft-cargo-config ports-graphics-photocraft-link-shell
 %rust_cargo_fetch mmake=ports-graphics-photocraft-cargo-fetch cargo="$(PHOTOCRAFT_CARGO)" \
     manifest="$(PHOTOCRAFT_MANIFEST)" stamp=$(PHOTOCRAFT_CRATES_FETCHED) \
-    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="PhotoCraft's"
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="PhotoCraft's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
 
 ## Build ###
 

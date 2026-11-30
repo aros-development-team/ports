@@ -89,7 +89,9 @@ $(SOLIDCRAFT_SRCDIR)/apps/solidcraft-aros :
 #MM     ports-graphics-solidcraft-cargo-config ports-graphics-solidcraft-link-shell
 %rust_cargo_fetch mmake=ports-graphics-solidcraft-cargo-fetch cargo="$(SOLIDCRAFT_CARGO)" \
     manifest="$(SOLIDCRAFT_MANIFEST)" stamp=$(SOLIDCRAFT_CRATES_FETCHED) \
-    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="SolidCraft's"
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="SolidCraft's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
 
 ## Build ###
 

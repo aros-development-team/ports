@@ -97,7 +97,9 @@ ports-audio-maolan-crates :
 #MM     ports-audio-maolan-cargo-config
 %rust_cargo_fetch mmake=ports-audio-maolan-cargo-fetch cargo="$(MAOLAN_CARGO)" \
     manifest="$(MAOLAN_MANIFEST)" stamp=$(MAOLAN_CRATES_FETCHED) \
-    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="Maolan's"
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="Maolan's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
 
 ## Build ###
 

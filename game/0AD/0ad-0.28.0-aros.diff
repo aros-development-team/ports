@@ -23,7 +23,7 @@ index b9fdd70..fc04fd1 100644
  			def.compile_settings()
  		end
 diff --git a/build/premake/premake5.lua b/build/premake/premake5.lua
-index 357b08f..b41d9c6 100644
+index 357b08f..8e3075c 100644
 --- a/build/premake/premake5.lua
 +++ b/build/premake/premake5.lua
 @@ -39,6 +39,8 @@ print("LDFLAGS    : " .. (os.getenv("LDFLAGS") or "unset"))
@@ -62,7 +62,16 @@ index 357b08f..b41d9c6 100644
  			-- To use our local shared libraries, they need to be found in the
  			-- runtime dynamic linker path. Add their path to -rpath.
  			if _OPTIONS["libdir"] then
-@@ -1012,11 +1016,14 @@ function setup_all_libs ()
+@@ -1001,6 +1005,8 @@ function setup_all_libs ()
+ 		table.insert(source_dirs, "lib/sysdep/arch/e2k");
+ 	elseif arch == "ppc64" then
+ 		table.insert(source_dirs, "lib/sysdep/arch/ppc64");
++	elseif arch == "riscv64" then
++		table.insert(source_dirs, "lib/sysdep/arch/riscv64");
+ 	end
+ 
+ 	-- OS-specific
+@@ -1012,11 +1018,14 @@ function setup_all_libs ()
  		macosx = { "lib/sysdep/os/osx", "lib/sysdep/os/unix" },
  		bsd = { "lib/sysdep/os/bsd", "lib/sysdep/os/unix", "lib/sysdep/os/unix/x" },
  	}
@@ -78,7 +87,7 @@ index 357b08f..b41d9c6 100644
  		if _OPTIONS["android"] then
  			table.insert(source_dirs, "lib/sysdep/os/android")
  		else
-@@ -1040,10 +1047,14 @@ function setup_all_libs ()
+@@ -1040,10 +1049,14 @@ function setup_all_libs ()
  	end
  
  	setup_static_lib_project("lowlevel", source_dirs, extern_libs, extra_params)
@@ -94,7 +103,7 @@ index 357b08f..b41d9c6 100644
  		table.insert(extern_libs, "x11")
  	end
  	setup_static_lib_project("gladwrapper", {}, extern_libs, { no_pch = 1 })
-@@ -1056,7 +1067,7 @@ function setup_all_libs ()
+@@ -1056,7 +1069,7 @@ function setup_all_libs ()
  		files { glad_path.."src/gl.cpp" }
  		if os.istarget("windows") then
  			files { glad_path.."src/wgl.cpp" }
@@ -103,7 +112,7 @@ index 357b08f..b41d9c6 100644
  			files { glad_path.."src/egl.cpp", glad_path.."src/glx.cpp" }
  		end
  	end
-@@ -1123,7 +1134,7 @@ used_extern_libs = {
+@@ -1123,7 +1136,7 @@ used_extern_libs = {
  	"oleaut32",
  }
  
@@ -112,7 +121,7 @@ index 357b08f..b41d9c6 100644
  	-- X11 should only be linked on *nix
  	table.insert(used_extern_libs, "x11")
  end
-@@ -1164,12 +1175,22 @@ function setup_main_exe ()
+@@ -1164,12 +1177,22 @@ function setup_main_exe ()
  	project_add_contents(source_root, {}, {}, extra_params)
  	project_add_extern_libs(used_extern_libs, target_type)
  
@@ -137,7 +146,7 @@ index 357b08f..b41d9c6 100644
  
  		files { source_root.."lib/sysdep/os/win/icon.rc" }
  		files { source_root.."lib/sysdep/os/win/pyrogenesis.rc" }
-@@ -1670,7 +1691,9 @@ if not _OPTIONS["without-atlas"] then
+@@ -1670,7 +1693,9 @@ if not _OPTIONS["without-atlas"] then
  	setup_atlas_frontends()
  end
  
@@ -148,6 +157,19 @@ index 357b08f..b41d9c6 100644
  
  if not _OPTIONS["without-tests"] then
  	setup_tests()
+diff --git a/source/lib/byte_order.h b/source/lib/byte_order.h
+index ba4fb16..176e854 100644
+--- a/source/lib/byte_order.h
++++ b/source/lib/byte_order.h
+@@ -36,7 +36,7 @@
+ #ifndef BYTE_ORDER
+ # define LITTLE_ENDIAN 0x4321
+ # define BIG_ENDIAN    0x1234
+-# if ARCH_IA32 || ARCH_IA64 || ARCH_AMD64 || ARCH_ALPHA || ARCH_ARM || ARCH_AARCH64 || ARCH_MIPS || ARCH_E2K || ARCH_PPC64 || defined(__LITTLE_ENDIAN__)
++# if ARCH_IA32 || ARCH_IA64 || ARCH_AMD64 || ARCH_ALPHA || ARCH_ARM || ARCH_AARCH64 || ARCH_MIPS || ARCH_E2K || ARCH_PPC64 || ARCH_RISCV64 || defined(__LITTLE_ENDIAN__)
+ #  define BYTE_ORDER LITTLE_ENDIAN
+ # else
+ #  define BYTE_ORDER BIG_ENDIAN
 diff --git a/source/lib/config2.h b/source/lib/config2.h
 index ca6a4dd..84934f7 100644
 --- a/source/lib/config2.h
@@ -265,6 +287,68 @@ index a8128f2..6dbab35 100644
  #else
  # include <sys/mman.h>
  # if defined(__FreeBSD__)
+diff --git a/source/lib/sysdep/arch.h b/source/lib/sysdep/arch.h
+index 7455097..7d24eb3 100644
+--- a/source/lib/sysdep/arch.h
++++ b/source/lib/sysdep/arch.h
+@@ -83,8 +83,15 @@
+ # define ARCH_E2K 0
+ #endif
+ 
++// .. RISC-V (64 bit)
++#if defined(__riscv) && (__riscv_xlen == 64)
++# define ARCH_RISCV64 1
++#else
++# define ARCH_RISCV64 0
++#endif
++
+ // ensure exactly one architecture has been detected
+-#if (ARCH_IA32+ARCH_IA64+ARCH_AMD64+ARCH_ALPHA+ARCH_ARM+ARCH_AARCH64+ARCH_MIPS+ARCH_E2K+ARCH_PPC64) != 1
++#if (ARCH_IA32+ARCH_IA64+ARCH_AMD64+ARCH_ALPHA+ARCH_ARM+ARCH_AARCH64+ARCH_MIPS+ARCH_E2K+ARCH_PPC64+ARCH_RISCV64) != 1
+ # error "architecture not correctly detected (either none or multiple ARCH_* defined)"
+ #endif
+ 
+diff --git a/source/lib/sysdep/arch/riscv64/riscv64.cpp b/source/lib/sysdep/arch/riscv64/riscv64.cpp
+new file mode 100644
+index 0000000..5a9d270
+--- /dev/null
++++ b/source/lib/sysdep/arch/riscv64/riscv64.cpp
+@@ -0,0 +1,35 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++/*
++ * routines specific to RISC-V (64 bit)
++ */
++
++#include "precompiled.h"
++
++#include "lib/sysdep/cpu.h"
++
++const char* cpu_IdentifierString()
++{
++	// (there is no portable way to ask the hart what it is)
++	return "RISC-V 64";
++}
 diff --git a/source/lib/sysdep/os.h b/source/lib/sysdep/os.h
 index 9a3ae14..10fdc04 100644
 --- a/source/lib/sysdep/os.h
@@ -950,7 +1034,7 @@ index e547c47..390b9b7 100644
  #include <X11/Xlib.h>
  #else
 diff --git a/source/ps/GameSetup/HWDetect.cpp b/source/ps/GameSetup/HWDetect.cpp
-index 45911a2..d4cc97d 100644
+index 45911a2..950fb43 100644
 --- a/source/ps/GameSetup/HWDetect.cpp
 +++ b/source/ps/GameSetup/HWDetect.cpp
 @@ -23,7 +23,9 @@
@@ -973,7 +1057,15 @@ index 45911a2..d4cc97d 100644
  	appendLibrary(LibraryReporter{rq, "libicu"}.Add("version", U_ICU_VERSION).MakeReport());
  	appendLibrary(LibraryReporter{rq, "libcurl"}.Add("version", std::string(curl_version())).MakeReport());
  #if CONFIG2_AUDIO
-@@ -456,7 +460,13 @@ void RunHardwareDetection(bool writeSystemInfoBeforeDetection, Renderer::Backend
+@@ -373,6 +377,7 @@ void RunHardwareDetection(bool writeSystemInfoBeforeDetection, Renderer::Backend
+ 	Script::SetProperty(rq, settings, "arch_aarch64", ARCH_AARCH64);
+ 	Script::SetProperty(rq, settings, "arch_e2k", ARCH_E2K);
+ 	Script::SetProperty(rq, settings, "arch_ppc64", ARCH_PPC64);
++	Script::SetProperty(rq, settings, "arch_riscv64", ARCH_RISCV64);
+ 
+ #ifdef NDEBUG
+ 	Script::SetProperty(rq, settings, "build_debug", 0);
+@@ -456,7 +461,13 @@ void RunHardwareDetection(bool writeSystemInfoBeforeDetection, Renderer::Backend
  	Script::SetProperty(rq, settings, "timer_resolution", timer_Resolution());
  
  	Script::SetProperty(rq, settings, "hardware_concurrency", std::thread::hardware_concurrency());

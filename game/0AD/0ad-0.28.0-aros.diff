@@ -1,0 +1,1120 @@
+diff --git a/build/premake/extern_libs5.lua b/build/premake/extern_libs5.lua
+index b9fdd70..fc04fd1 100644
+--- a/build/premake/extern_libs5.lua
++++ b/build/premake/extern_libs5.lua
+@@ -782,10 +782,19 @@ extern_lib_defs = {
+ -- target_type: String defining the projects kind [string]
+ function project_add_extern_libs(extern_libs, target_type)
+ 
++	-- AROS: the cross toolchain finds the SDK's headers and libraries itself
++	-- and the port's makefile passes the rest (CXXFLAGS, LDFLAGS, --aros-libs),
++	-- so only the libraries bundled in source/third_party need settings here.
++	local aros_bundled = { glad = true, tinygettext = true }
++
+ 	for i,extern_lib in pairs(extern_libs) do
+ 		local def = extern_lib_defs[extern_lib]
+ 		assert(def, "external library " .. extern_lib .. " not defined")
+ 
++		if _OPTIONS["aros"] and not aros_bundled[extern_lib] then
++			def = {}
++		end
++
+ 		if def.compile_settings then
+ 			def.compile_settings()
+ 		end
+diff --git a/build/premake/premake5.lua b/build/premake/premake5.lua
+index 357b08f..b41d9c6 100644
+--- a/build/premake/premake5.lua
++++ b/build/premake/premake5.lua
+@@ -39,6 +39,8 @@ print("LDFLAGS    : " .. (os.getenv("LDFLAGS") or "unset"))
+ print("--------------------------------------------------------------------------------")
+ print("")
+ 
++newoption { category = "Pyrogenesis", trigger = "aros", description = "Cross-compile for AROS (generate with --os=linux; headers and libraries come from CXXFLAGS/LDFLAGS and --aros-libs)" }
++newoption { category = "Pyrogenesis", trigger = "aros-libs", description = "AROS: libraries the game executable links, in link order", default = "" }
+ newoption { category = "Pyrogenesis", trigger = "android", description = "Use non-working Android cross-compiling mode" }
+ newoption { category = "Pyrogenesis", trigger = "coverage", description = "Enable code coverage data collection (GCC only)" }
+ newoption { category = "Pyrogenesis", trigger = "gles", description = "Use non-working OpenGL ES 2.0 mode" }
+@@ -126,6 +128,8 @@ else
+ 		arch = "arm"
+ 	elseif string.find(machine, "aarch64") == 1 then
+ 		arch = "aarch64"
++	elseif string.find(machine, "riscv64") == 1 then
++		arch = "riscv64"
+ 	elseif string.find(machine, "e2k") == 1 then
+ 		arch = "e2k"
+ 	elseif string.find(machine, "ppc64") == 1 or string.find(machine, "powerpc64") == 1 then
+@@ -154,7 +158,7 @@ dofile("extern_libs5.lua")
+ local link_execinfo = false
+ if os.istarget("bsd") then
+ 	link_execinfo = true
+-elseif os.istarget("linux") then
++elseif os.istarget("linux") and not _OPTIONS["aros"] then
+ 	local _, link_errorCode = os.outputof(cc .. " ./tests/execinfo.c -o /dev/null")
+ 	if link_errorCode ~= 0 then
+ 		link_execinfo = true
+@@ -456,7 +460,7 @@ function project_set_build_flags()
+ 			defines { "INSTALLED_LIBDIR=" .. _OPTIONS["libdir"] }
+ 		end
+ 
+-		if os.istarget("linux") or os.istarget("bsd") then
++		if (os.istarget("linux") or os.istarget("bsd")) and not _OPTIONS["aros"] then
+ 			-- To use our local shared libraries, they need to be found in the
+ 			-- runtime dynamic linker path. Add their path to -rpath.
+ 			if _OPTIONS["libdir"] then
+@@ -1012,11 +1016,14 @@ function setup_all_libs ()
+ 		macosx = { "lib/sysdep/os/osx", "lib/sysdep/os/unix" },
+ 		bsd = { "lib/sysdep/os/bsd", "lib/sysdep/os/unix", "lib/sysdep/os/unix/x" },
+ 	}
++	if _OPTIONS["aros"] then
++		sysdep_dirs[os.target()] = { "lib/sysdep/os/aros", "lib/sysdep/os/unix" }
++	end
+ 	for i,v in pairs(sysdep_dirs[os.target()]) do
+ 		table.insert(source_dirs, v);
+ 	end
+ 
+-	if os.istarget("linux") then
++	if os.istarget("linux") and not _OPTIONS["aros"] then
+ 		if _OPTIONS["android"] then
+ 			table.insert(source_dirs, "lib/sysdep/os/android")
+ 		else
+@@ -1040,10 +1047,14 @@ function setup_all_libs ()
+ 	end
+ 
+ 	setup_static_lib_project("lowlevel", source_dirs, extern_libs, extra_params)
++	if _OPTIONS["aros"] then
++		-- dladdr(); lib/sysdep/os/aros has its own sys_ExecutablePathname
++		removefiles { source_root.."lib/sysdep/os/unix/unix_executable_pathname.cpp" }
++	end
+ 
+ 
+ 	extern_libs = { "glad" }
+-	if not os.istarget("windows") and not _OPTIONS["android"] and not os.istarget("macosx") then
++	if not os.istarget("windows") and not _OPTIONS["android"] and not os.istarget("macosx") and not _OPTIONS["aros"] then
+ 		table.insert(extern_libs, "x11")
+ 	end
+ 	setup_static_lib_project("gladwrapper", {}, extern_libs, { no_pch = 1 })
+@@ -1056,7 +1067,7 @@ function setup_all_libs ()
+ 		files { glad_path.."src/gl.cpp" }
+ 		if os.istarget("windows") then
+ 			files { glad_path.."src/wgl.cpp" }
+-		elseif os.istarget("linux") or os.istarget("bsd") then
++		elseif (os.istarget("linux") or os.istarget("bsd")) and not _OPTIONS["aros"] then
+ 			files { glad_path.."src/egl.cpp", glad_path.."src/glx.cpp" }
+ 		end
+ 	end
+@@ -1123,7 +1134,7 @@ used_extern_libs = {
+ 	"oleaut32",
+ }
+ 
+-if not os.istarget("windows") and not _OPTIONS["android"] and not os.istarget("macosx") then
++if not os.istarget("windows") and not _OPTIONS["android"] and not os.istarget("macosx") and not _OPTIONS["aros"] then
+ 	-- X11 should only be linked on *nix
+ 	table.insert(used_extern_libs, "x11")
+ end
+@@ -1164,12 +1175,22 @@ function setup_main_exe ()
+ 	project_add_contents(source_root, {}, {}, extra_params)
+ 	project_add_extern_libs(used_extern_libs, target_type)
+ 
+-	dependson { "Collada" }
++	if not _OPTIONS["aros"] then
++		dependson { "Collada" }
++	end
+ 
+ 	rtti "off"
+ 
+ 	-- Platform Specifics
+-	if os.istarget("windows") then
++	if _OPTIONS["aros"] then
++
++		-- No shared objects on AROS: everything the game needs is linked
++		-- statically, in the order the port's makefile gives.
++		for name in string.gmatch(_OPTIONS["aros-libs"], "%S+") do
++			links { name }
++		end
++
++	elseif os.istarget("windows") then
+ 
+ 		files { source_root.."lib/sysdep/os/win/icon.rc" }
+ 		files { source_root.."lib/sysdep/os/win/pyrogenesis.rc" }
+@@ -1670,7 +1691,9 @@ if not _OPTIONS["without-atlas"] then
+ 	setup_atlas_frontends()
+ end
+ 
+-setup_collada_projects()
++if not _OPTIONS["aros"] then
++	setup_collada_projects()
++end
+ 
+ if not _OPTIONS["without-tests"] then
+ 	setup_tests()
+diff --git a/source/lib/config2.h b/source/lib/config2.h
+index ca6a4dd..84934f7 100644
+--- a/source/lib/config2.h
++++ b/source/lib/config2.h
+@@ -55,8 +55,8 @@
+ #ifndef CONFIG2_FILE_ENABLE_AIO
+ // work around a bug introduced in Linux 2.6.38
+ // (http://www.wildfiregames.com/forum/index.php?showtopic=14561&view=findpost&p=217710)
+-// OpenBSD doesn't provide aio.h so we disable its use
+-# if OS_LINUX || OS_OPENBSD
++// OpenBSD and AROS don't provide aio.h so we disable its use
++# if OS_LINUX || OS_OPENBSD || OS_AROS
+ #  define CONFIG2_FILE_ENABLE_AIO 0
+ # else
+ #  define CONFIG2_FILE_ENABLE_AIO 1
+diff --git a/source/lib/external_libraries/libsdl.cpp b/source/lib/external_libraries/libsdl.cpp
+index f74917a..5c96970 100644
+--- a/source/lib/external_libraries/libsdl.cpp
++++ b/source/lib/external_libraries/libsdl.cpp
+@@ -120,7 +120,12 @@ const char* GetSDLSubsystem(SDL_Window* window)
+ #endif
+ #if SDL_VERSION_ATLEAST(2, 0, 11)
+ 	default:
++#if OS_AROS
++		// (SDL has no enumerator for its AROS video driver)
++		subsystem = "AROS";
++#else
+ 		debug_printf("Unknown platform, please add it to source/lib/external_libraries/libsdl.cpp\n");
++#endif
+ #endif
+ 	case SDL_SYSWM_UNKNOWN:
+ 		break;
+diff --git a/source/lib/ogl.cpp b/source/lib/ogl.cpp
+index d530727..f665b58 100644
+--- a/source/lib/ogl.cpp
++++ b/source/lib/ogl.cpp
+@@ -424,7 +424,7 @@ bool ogl_SquelchError(GLenum err_to_ignore)
+ 
+ #if OS_WIN
+ bool ogl_Init(void* (load)(const char*), void* hdc)
+-#elif !CONFIG2_GLES && !OS_MACOSX
++#elif !CONFIG2_GLES && !OS_MACOSX && !OS_AROS
+ bool ogl_Init(void* (load)(const char*), void* display, int subsystem)
+ #else
+ bool ogl_Init(void* (load)(const char*))
+@@ -454,7 +454,7 @@ bool ogl_Init(void* (load)(const char*))
+ 		LOAD_ERROR("Failed to load WGL functions.");
+ 		return false;
+ 	}
+-# elif !OS_MACOSX
++# elif !OS_MACOSX && !OS_AROS
+ 	const SDL_SYSWM_TYPE sysWMType = static_cast<SDL_SYSWM_TYPE>(subsystem);
+ #  if defined(SDL_VIDEO_DRIVER_X11)
+ 	if (sysWMType == SDL_SYSWM_X11)
+diff --git a/source/lib/ogl.h b/source/lib/ogl.h
+index a05c71a..88325b3 100644
+--- a/source/lib/ogl.h
++++ b/source/lib/ogl.h
+@@ -46,7 +46,7 @@
+  **/
+ #if OS_WIN
+ extern bool ogl_Init(void* (load)(const char*), void* hdc);
+-#elif !OS_MACOSX && !CONFIG2_GLES
++#elif !OS_MACOSX && !OS_AROS && !CONFIG2_GLES
+ extern bool ogl_Init(void* (load)(const char*), void* display, int subsystem);
+ #else
+ extern bool ogl_Init(void* (load)(const char*));
+diff --git a/source/lib/posix/posix_aio.h b/source/lib/posix/posix_aio.h
+index c512e66..6faeae9 100644
+--- a/source/lib/posix/posix_aio.h
++++ b/source/lib/posix/posix_aio.h
+@@ -30,8 +30,8 @@
+ 
+ #if OS_WIN
+ # include "lib/sysdep/os/win/wposix/waio.h"
+-#elif OS_ANDROID || OS_OPENBSD
+-// Android doesn't provide aio.h. We don't actually use aio on Linuxes (see
++#elif OS_ANDROID || OS_OPENBSD || OS_AROS
++// Android (like AROS) doesn't provide aio.h. We don't actually use aio on Linuxes (see
+ // CONFIG2_FILE_ENABLE_AIO) but we use its symbols and structs, so define
+ // them here
+ # if OS_OPENBSD
+diff --git a/source/lib/posix/posix_dlfcn.h b/source/lib/posix/posix_dlfcn.h
+index 63d5770..67ad7a0 100644
+--- a/source/lib/posix/posix_dlfcn.h
++++ b/source/lib/posix/posix_dlfcn.h
+@@ -22,6 +22,17 @@
+ 
+ #if OS_WIN
+ # include "lib/sysdep/os/win/wposix/wdlfcn.h"
++#elif OS_AROS
++// AROS programs cannot load shared objects: every dlopen() fails, and the
++// optional components that would be loaded this way are reported missing.
++# define RTLD_LAZY   1
++# define RTLD_NOW    2
++# define RTLD_GLOBAL 0
++# define RTLD_LOCAL  0
++static inline void* dlopen(const char* /*so_name*/, int /*flags*/) { return 0; }
++static inline void* dlsym(void* /*handle*/, const char* /*sym_name*/) { return 0; }
++static inline int dlclose(void* /*handle*/) { return 0; }
++static inline char* dlerror() { static char msg[] = "shared objects are not supported on AROS"; return msg; }
+ #else
+ # include <dlfcn.h>
+ #endif
+diff --git a/source/lib/posix/posix_mman.h b/source/lib/posix/posix_mman.h
+index a8128f2..6dbab35 100644
+--- a/source/lib/posix/posix_mman.h
++++ b/source/lib/posix/posix_mman.h
+@@ -25,6 +25,8 @@
+ 
+ #if OS_WIN
+ # include "lib/sysdep/os/win/wposix/wmman.h"
++#elif OS_AROS
++# include "lib/sysdep/os/aros/amman.h"
+ #else
+ # include <sys/mman.h>
+ # if defined(__FreeBSD__)
+diff --git a/source/lib/sysdep/os.h b/source/lib/sysdep/os.h
+index 9a3ae14..10fdc04 100644
+--- a/source/lib/sysdep/os.h
++++ b/source/lib/sysdep/os.h
+@@ -97,6 +97,12 @@
+ #else
+ # define OS_AMIGA 0
+ #endif
++// AROS
++#if defined(__AROS__)
++# define OS_AROS 1
++#else
++# define OS_AROS 0
++#endif
+ // Unix-based
+ #if defined(unix) || defined(__unix) || defined(__unix__) || defined(_XOPEN_SOURCE) || defined(_POSIX_SOURCE)
+ # define OS_UNIX 1
+@@ -107,7 +113,9 @@
+ // convenience: additionally set OS_UNIX for Unix-based OSes
+ // note: doing this in an separate section instead of adding the extra define
+ // to all affected OSes saves a few undefs or macro redefinition warnings.
+-#if OS_LINUX || OS_MACOSX || OS_BSD || OS_SOLARIS
++// (AROS: its C library is POSIX enough for the Unix code paths; where it is
++// not, OS_AROS is checked first.)
++#if OS_LINUX || OS_MACOSX || OS_BSD || OS_SOLARIS || OS_AROS
+ # undef OS_UNIX
+ # define OS_UNIX 1
+ #endif
+diff --git a/source/lib/sysdep/os/aros/acpu.cpp b/source/lib/sysdep/os/aros/acpu.cpp
+new file mode 100644
+index 0000000..7d8c671
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/acpu.cpp
+@@ -0,0 +1,104 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "precompiled.h"
++
++#include "lib/sysdep/os_cpu.h"
++
++#include "lib/alignment.h"
++#include "lib/bits.h"
++#include "lib/posix/posix_types.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <unistd.h>
++
++// (exec.library is queried in aros.cpp, which keeps the AROS headers and
++// their macros out of the other sources.)
++extern size_t aros_MemoryBytes(bool total);
++
++size_t os_cpu_NumProcessors()
++{
++	static size_t numProcessors;
++
++	if(numProcessors == 0)
++	{
++		long res = -1;
++#ifdef _SC_NPROCESSORS_CONF
++		res = sysconf(_SC_NPROCESSORS_CONF);
++#endif
++		numProcessors = (res > 0)? (size_t)res : 1;
++	}
++
++	return numProcessors;
++}
++
++
++uintptr_t os_cpu_ProcessorMask()
++{
++	static uintptr_t processorMask;
++
++	if(!processorMask)
++		processorMask = bit_mask<uintptr_t>(os_cpu_NumProcessors());
++
++	return processorMask;
++}
++
++
++size_t os_cpu_PageSize()
++{
++	return 4096;
++}
++
++
++size_t os_cpu_LargePageSize()
++{
++	return 0;
++}
++
++
++size_t os_cpu_QueryMemorySize()
++{
++	return aros_MemoryBytes(true) / MiB;
++}
++
++
++size_t os_cpu_MemoryAvailable()
++{
++	return aros_MemoryBytes(false) / MiB;
++}
++
++
++// threads cannot be bound to processors.
++uintptr_t os_cpu_SetThreadAffinityMask(uintptr_t /*processorMask*/)
++{
++	return os_cpu_ProcessorMask();
++}
++
++
++Status os_cpu_CallByEachCPU(OsCpuCallback cb, uintptr_t cbData)
++{
++	for(size_t processor = 0; processor < os_cpu_NumProcessors(); processor++)
++		cb(processor, cbData);
++
++	return INFO::OK;
++}
+diff --git a/source/lib/sysdep/os/aros/adbg.cpp b/source/lib/sysdep/os/aros/adbg.cpp
+new file mode 100644
+index 0000000..e3103a9
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/adbg.cpp
+@@ -0,0 +1,50 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "precompiled.h"
++
++#include "lib/debug.h"
++
++#include "lib/status.h"
++
++// there is no backtrace() and no symbol lookup for the running program.
++
++void* debug_GetCaller(void* /*context*/, const wchar_t* /*lastFuncToSkip*/)
++{
++	return NULL;
++}
++
++Status debug_DumpStack(wchar_t* /*buf*/, size_t /*max_chars*/, void* /*context*/,
++	const wchar_t* /*lastFuncToSkip*/)
++{
++	return ERR::NOT_SUPPORTED;
++}
++
++Status debug_ResolveSymbol(void* /*ptr_of_interest*/, wchar_t* /*sym_name*/, wchar_t* /*file*/,
++	int* /*line*/)
++{
++	return ERR::NOT_SUPPORTED;
++}
++
++void debug_SetThreadName(const char* /*name*/)
++{
++}
+diff --git a/source/lib/sysdep/os/aros/amman.cpp b/source/lib/sysdep/os/aros/amman.cpp
+new file mode 100644
+index 0000000..bac0fb4
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/amman.cpp
+@@ -0,0 +1,65 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "precompiled.h"
++
++#include "lib/sysdep/os/aros/amman.h"
++
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++
++static const size_t pageSize = 4096;
++
++void* mmap(void* start, size_t len, int /*prot*/, int flags, int fd, off_t /*offset*/)
++{
++	if(fd != -1 || !(flags & MAP_ANONYMOUS))
++	{
++		errno = ENOSYS;
++		return MAP_FAILED;
++	}
++
++	// commit or decommit inside a region: its memory already exists.
++	if(flags & MAP_FIXED)
++		return start;
++
++	void* p = nullptr;
++	const size_t alignedLen = (len + pageSize-1) & ~(pageSize-1);
++	if(posix_memalign(&p, pageSize, alignedLen) != 0 || !p)
++	{
++		errno = ENOMEM;
++		return MAP_FAILED;
++	}
++	memset(p, 0, alignedLen);
++	return p;
++}
++
++int munmap(void* start, size_t /*len*/)
++{
++	free(start);
++	return 0;
++}
++
++int mprotect(void* /*addr*/, size_t /*len*/, int /*prot*/)
++{
++	return 0;
++}
+diff --git a/source/lib/sysdep/os/aros/amman.h b/source/lib/sysdep/os/aros/amman.h
+new file mode 100644
+index 0000000..d9d1f96
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/amman.h
+@@ -0,0 +1,65 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++/*
++ * AROS has no mmap(): the anonymous mappings the allocators ask for are
++ * emulated with page-aligned heap memory.
++ */
++
++#ifndef INCLUDED_AMMAN
++#define INCLUDED_AMMAN
++
++#include <cstddef>
++#include <sys/types.h>
++
++#define PROT_NONE  0x00
++#define PROT_READ  0x01
++#define PROT_WRITE 0x02
++#define PROT_EXEC  0x04
++
++#define MAP_SHARED    0x01
++#define MAP_PRIVATE   0x02
++#define MAP_FIXED     0x04
++#define MAP_ANONYMOUS 0x08
++#define MAP_ANON      MAP_ANONYMOUS
++#define MAP_NORESERVE 0x10
++
++#define MAP_FAILED ((void*)intptr_t(-1))
++
++/**
++ * Only anonymous private mappings are supported. Without MAP_FIXED the whole
++ * region is allocated (and zeroed) at once - "reserving" address space means
++ * committing it here. With MAP_FIXED the call is a commit/decommit request
++ * for memory inside such a region and does nothing.
++ */
++extern void* mmap(void* start, size_t len, int prot, int flags, int fd, off_t offset);
++
++/**
++ * @param start must be the address a non-MAP_FIXED mmap returned; the whole
++ * region is released, whatever len says.
++ */
++extern int munmap(void* start, size_t len);
++
++/// There is no memory protection; always succeeds.
++extern int mprotect(void* addr, size_t len, int prot);
++
++#endif	// #ifndef INCLUDED_AMMAN
+diff --git a/source/lib/sysdep/os/aros/aros.cpp b/source/lib/sysdep/os/aros/aros.cpp
+new file mode 100644
+index 0000000..ede183a
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/aros.cpp
+@@ -0,0 +1,124 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++/*
++ * The parts of the sysdep layer that talk to AROS itself. Its headers define
++ * many short macros, so they are only included here, after everything else.
++ */
++
++#include "precompiled.h"
++
++#include "lib/debug.h"
++#include "lib/os_path.h"
++#include "lib/sysdep/sysdep.h"
++#include "lib/utf8.h"
++
++#include <cstdlib>
++#include <cstring>
++#include <string>
++
++#include <proto/exec.h>
++#include <proto/dos.h>
++#include <proto/intuition.h>
++#include <dos/dostags.h>
++#include <exec/memory.h>
++#include <intuition/intuition.h>
++
++// stack the main thread asks for (the simulation and the script engine
++// recurse deeply; the shell's default is far too small).
++extern "C" { unsigned long __stack = 8 * 1024 * 1024; }
++
++// The engine's own networking (enet) and libcurl keep a bsdsocket.library
++// base per thread. This one is for the code that is linked in but must not
++// run: the socket BIOs of OpenSSL (libcurl does the socket I/O itself) and
++// the embedded web server (mg_start() refuses to start).
++extern "C" { struct Library* SocketBase = NULL; }
++
++size_t aros_MemoryBytes(bool total)
++{
++	return (size_t)AvailMem(total? (MEMF_ANY|MEMF_TOTAL) : MEMF_ANY);
++}
++
++// "Volume:dir/file" => "/Volume/dir/file", the form the C library's POSIX
++// path handling (and with it the whole engine) uses.
++static std::string PosixFromNative(const char* native)
++{
++	std::string path("/");
++	path += native;
++	const size_t colon = path.find(':');
++	if(colon != std::string::npos)
++	{
++		if(colon+1 == path.length())
++			path.erase(colon);
++		else
++			path[colon] = '/';
++	}
++	return path;
++}
++
++OsPath sys_ExecutablePathname()
++{
++	char dir[1024];
++	char name[256];
++
++	if(!NameFromLock(GetProgramDir(), dir, sizeof(dir)))
++		return OsPath();
++	if(!GetProgramName(name, sizeof(name)))
++		return OsPath();
++
++	return OsPath(PosixFromNative(dir)) / OsPath((const char*)FilePart(name));
++}
++
++// @return index of the chosen button (1 = leftmost, ..., 0 = rightmost),
++// or -1 if no requester could be shown.
++int aros_Request(const char* title, const char* text, const char* buttons)
++{
++	if(!IntuitionBase)
++		return -1;
++
++	// the text is not a format string
++	std::string escaped;
++	for(const char* p = text; *p; ++p)
++	{
++		if(*p == '%')
++			escaped += '%';
++		if(*p != '\r')
++			escaped += *p;
++	}
++
++	struct EasyStruct es;
++	memset(&es, 0, sizeof(es));
++	es.es_StructSize = sizeof(es);
++	es.es_Title = (CONST_STRPTR)title;
++	es.es_TextFormat = (CONST_STRPTR)escaped.c_str();
++	es.es_GadgetFormat = (CONST_STRPTR)buttons;
++	return (int)EasyRequestArgs(NULL, &es, NULL, NULL);
++}
++
++Status aros_OpenURL(const char* url)
++{
++	std::string cmd("C:OpenURL \"");
++	cmd += url;
++	cmd += "\"";
++	const LONG ret = SystemTags((CONST_STRPTR)cmd.c_str(), SYS_Asynch, FALSE, TAG_DONE);
++	return (ret == 0)? INFO::OK : ERR::FAIL;
++}
+diff --git a/source/lib/sysdep/os/aros/dir_watch.cpp b/source/lib/sysdep/os/aros/dir_watch.cpp
+new file mode 100644
+index 0000000..cee50be
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/dir_watch.cpp
+@@ -0,0 +1,37 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++#include "precompiled.h"
++
++#include "lib/sysdep/dir_watch.h"
++
++// stub implementations: files are not hotloaded.
++
++Status dir_watch_Add(const OsPath&, PDirWatch&)
++{
++	return INFO::OK;
++}
++
++Status dir_watch_Poll(DirWatchNotifications&)
++{
++	return INFO::OK;
++}
+diff --git a/source/lib/sysdep/os/unix/udbg.cpp b/source/lib/sysdep/os/unix/udbg.cpp
+index fde14a7..22a09f8 100644
+--- a/source/lib/sysdep/os/unix/udbg.cpp
++++ b/source/lib/sysdep/os/unix/udbg.cpp
+@@ -66,6 +66,9 @@ Start the debugger and tell it to attach to the current process/thread
+ */
+ void udbg_launch_debugger()
+ {
++#if OS_AROS
++	// no fork(), and no debugger that could attach to a running program
++#else
+ 	pid_t orgpid=getpid();
+ 	pid_t ret=fork();
+ 	if (ret == 0)
+@@ -91,6 +94,7 @@ void udbg_launch_debugger()
+ 	{
+ 		perror("Debugger launch: fork failed");
+ 	}
++#endif
+ }
+ 
+ #if OS_ANDROID
+diff --git a/source/lib/sysdep/os/unix/unix.cpp b/source/lib/sysdep/os/unix/unix.cpp
+index 347aa66..148215a 100644
+--- a/source/lib/sysdep/os/unix/unix.cpp
++++ b/source/lib/sysdep/os/unix/unix.cpp
+@@ -42,7 +42,13 @@
+ 
+ #define GNU_SOURCE
+ 
++#if OS_AROS
++// lib/sysdep/os/aros/aros.cpp
++extern int aros_Request(const char* title, const char* text, const char* buttons);
++extern Status aros_OpenURL(const char* url);
++#else
+ #include <sys/wait.h>
++#endif
+ 
+ #if OS_MACOSX
+ #define URL_OPEN_COMMAND "open"
+@@ -69,7 +75,52 @@ void sys_display_msg(const wchar_t* caption, const wchar_t* msg)
+ 	fprintf(stderr, "%ls: %ls\n", caption, msg); // must not use fwprintf, since stderr is byte-oriented
+ }
+ 
+-#if OS_MACOSX || OS_ANDROID
++#if OS_AROS
++static ErrorReactionInternal try_gui_display_error(const wchar_t* text, bool manual_break, bool allow_suppress, bool no_continue)
++{
++	Status err; // ignore UTF-8 errors
++	const std::string message = utf8_from_wstring(text, &err);
++
++	// (EasyRequest numbers the buttons 1, 2, ... from the left; the
++	// rightmost one is 0.)
++	std::string buttons;
++	int numButtons = 0;
++	int continueButton = -1, suppressButton = -1;
++	if(!no_continue)
++	{
++		buttons += "Continue|";
++		continueButton = ++numButtons;
++	}
++	if(allow_suppress)
++	{
++		buttons += "Suppress|";
++		suppressButton = ++numButtons;
++	}
++	buttons += "Break|Exit";
++	const int breakButton = ++numButtons;
++
++	const int choice = aros_Request("0 A.D. message", message.c_str(), buttons.c_str());
++	if(choice < 0)
++		return ERI_NOT_IMPLEMENTED;
++	if(choice == 0)
++	{
++		abort();
++		return ERI_EXIT;	// placebo; never reached
++	}
++	if(choice == continueButton)
++		return ERI_CONTINUE;
++	if(choice == suppressButton)
++		return ERI_SUPPRESS;
++	if(choice == breakButton)
++	{
++		if(manual_break)
++			return ERI_BREAK;
++		debug_break();
++		return ERI_CONTINUE;
++	}
++	return ERI_NOT_IMPLEMENTED;
++}
++#elif OS_MACOSX || OS_ANDROID
+ static ErrorReactionInternal try_gui_display_error(const wchar_t* /*text*/, bool /*manual_break*/,
+ 	bool /*allow_suppress*/, bool /*no_continue*/)
+ {
+@@ -224,8 +275,9 @@ ErrorReactionInternal sys_display_error(const wchar_t* text, size_t flags)
+ 	if (ret != ERI_NOT_IMPLEMENTED)
+ 		return ret;
+ 
+-#if OS_ANDROID
+-	// Android has no easy way to get user input here,
++#if OS_ANDROID || OS_AROS
++	// Android has no easy way to get user input here (and on AROS there may
++	// be no console: the program is usually started from Workbench),
+ 	// so continue or exit automatically
+ 	if(no_continue)
+ 		abort();
+@@ -309,7 +361,9 @@ std::wstring sys_get_user_name()
+ 		return std::wstring(logname, logname + strlen(logname));
+ 	// TODO: maybe we should do locale conversion?
+ 
+-#if OS_ANDROID
++#if OS_AROS
++	// single-user system
++#elif OS_ANDROID
+ #warning TODO: sys_get_user_name: do something more appropriate and more thread-safe
+ 	char* buf = getlogin();
+ 	if (buf)
+@@ -325,6 +379,18 @@ std::wstring sys_get_user_name()
+ 
+ Status sys_generate_random_bytes(u8* buf, size_t count)
+ {
++#if OS_AROS
++	// (there is no /dev/urandom; getentropy takes at most 256 bytes a call)
++	while (count)
++	{
++		const size_t chunk = count < 256 ? count : 256;
++		if (getentropy(buf, chunk) != 0)
++			WARN_RETURN(ERR::FAIL);
++		buf += chunk;
++		count -= chunk;
++	}
++	return INFO::OK;
++#else
+ 	FILE* f = fopen("/dev/urandom", "rb");
+ 	if (!f)
+ 		WARN_RETURN(ERR::FAIL);
+@@ -344,6 +410,7 @@ Status sys_generate_random_bytes(u8* buf, size_t count)
+ 	fclose(f);
+ 
+ 	return INFO::OK;
++#endif
+ }
+ 
+ Status sys_get_proxy_config(const std::wstring& /*url*/, std::wstring& /*proxy*/)
+@@ -353,6 +420,9 @@ Status sys_get_proxy_config(const std::wstring& /*url*/, std::wstring& /*proxy*/
+ 
+ Status sys_open_url(const std::string& url)
+ {
++#if OS_AROS
++	return aros_OpenURL(url.c_str());
++#else
+ 	pid_t pid = fork();
+ 	if (pid < 0)
+ 	{
+@@ -379,6 +449,7 @@ Status sys_open_url(const std::string& url)
+ 
+ 		return INFO::OK;
+ 	}
++#endif
+ }
+ 
+ FILE* sys_OpenFile(const OsPath& pathname, const char* mode)
+diff --git a/source/ps/GameSetup/GameSetup.cpp b/source/ps/GameSetup/GameSetup.cpp
+index e547c47..390b9b7 100644
+--- a/source/ps/GameSetup/GameSetup.cpp
++++ b/source/ps/GameSetup/GameSetup.cpp
+@@ -122,7 +122,7 @@
+ #include <utility>
+ 
+ 
+-#if !(OS_WIN || OS_MACOSX || OS_ANDROID) // assume all other platforms use X11 for wxWidgets
++#if !(OS_WIN || OS_MACOSX || OS_ANDROID || OS_AROS) // assume all other platforms use X11 for wxWidgets
+ #define MUST_INIT_X11 1
+ #include <X11/Xlib.h>
+ #else
+diff --git a/source/ps/GameSetup/HWDetect.cpp b/source/ps/GameSetup/HWDetect.cpp
+index 45911a2..d4cc97d 100644
+--- a/source/ps/GameSetup/HWDetect.cpp
++++ b/source/ps/GameSetup/HWDetect.cpp
+@@ -23,7 +23,9 @@
+ #include "lib/debug.h"
+ #include "lib/external_libraries/curl.h"
+ #include "lib/external_libraries/enet.h"
++#if CONFIG2_LOBBY
+ #include "lib/external_libraries/gloox.h"
++#endif
+ #include "lib/external_libraries/png.h"
+ #include "lib/external_libraries/libsdl.h"
+ #include "lib/path.h"
+@@ -209,7 +211,9 @@ void ReportLibraries(const ScriptRequest& rq, JS::HandleValue settings)
+ 	appendLibrary(LibraryReporter{rq, "boost"}.Add("version", BOOST_VERSION).MakeReport());
+ 	appendLibrary(LibraryReporter{rq, "enet"}.Add("version", std::to_string(ENET_VERSION)).MakeReport());
+ 	appendLibrary(LibraryReporter{rq, "fmt"}.Add("version", FMT_VERSION).MakeReport());
++#if CONFIG2_LOBBY
+ 	appendLibrary(LibraryReporter{rq, "gloox"}.Add("version", gloox_version()).MakeReport());
++#endif
+ 	appendLibrary(LibraryReporter{rq, "libicu"}.Add("version", U_ICU_VERSION).MakeReport());
+ 	appendLibrary(LibraryReporter{rq, "libcurl"}.Add("version", std::string(curl_version())).MakeReport());
+ #if CONFIG2_AUDIO
+@@ -456,7 +460,13 @@ void RunHardwareDetection(bool writeSystemInfoBeforeDetection, Renderer::Backend
+ 	Script::SetProperty(rq, settings, "timer_resolution", timer_Resolution());
+ 
+ 	Script::SetProperty(rq, settings, "hardware_concurrency", std::thread::hardware_concurrency());
++#if OS_AROS
++	// (libstdc++'s random_device reads /dev/urandom, which AROS answers with
++	// a "please insert volume dev" requester)
++	Script::SetProperty(rq, settings, "random_device_entropy", 0.0);
++#else
+ 	Script::SetProperty(rq, settings, "random_device_entropy", std::random_device{}.entropy());
++#endif
+ 	Script::SetProperty(rq, settings, "neon", static_cast<int>(SDL_HasNEON()));
+ 
+ 	// The version should be increased for every meaningful change.
+diff --git a/source/ps/GameSetup/Paths.cpp b/source/ps/GameSetup/Paths.cpp
+index 4a69271..293a759 100644
+--- a/source/ps/GameSetup/Paths.cpp
++++ b/source/ps/GameSetup/Paths.cpp
+@@ -36,12 +36,34 @@
+ 
+ #if OS_WIN
+ # include "lib/sysdep/os/win/wutil.h"	// wutil_*Path
++#elif OS_AROS
++# include <cstdio>
++# include <sys/stat.h>
+ #elif OS_MACOSX
+ # include "lib/sysdep/os/osx/osx_paths.h"
+ # include "lib/sysdep/os/osx/osx_bundle.h"
+ #endif
+ 
+ 
++#if OS_AROS
++// AROS has no per-user directories: everything the game writes goes into a
++// "user" drawer next to the program. When the program's volume is read-only
++// (e.g. a live CD), the data goes to T: instead and lasts until reboot.
++static OsPath AROS_WritableRoot(const OsPath& root)
++{
++	const OsPath user = root/"user";
++	const std::string probe = (user/"write.test").string8();
++	mkdir(user.string8().c_str(), 0777);
++	if (FILE* f = fopen(probe.c_str(), "w"))
++	{
++		fclose(f);
++		remove(probe.c_str());
++		return user;
++	}
++	return OsPath("/T/0AD");
++}
++#endif
++
+ Paths::Paths(const CmdLineArgs& args)
+ {
+ 	m_root = Root(args.GetArg0());
+@@ -63,7 +85,18 @@ Paths::Paths(const CmdLineArgs& args)
+ 	else // OS-specific path handling
+ 	{
+ 
+-#if OS_ANDROID
++#if OS_AROS
++
++		const OsPath user = AROS_WritableRoot(m_root);
++
++		// We don't make the game vs. user data distinction on AROS
++		m_gameData = user/"data"/"";
++		m_userData = m_gameData;
++		m_config = user/"config"/"";
++		m_cache = user/"cache"/"";
++		m_logs = user/"logs"/"";
++
++#elif OS_ANDROID
+ 
+ 		const OsPath appdata = OsPath("/sdcard/0ad/appdata");
+ 
+@@ -189,9 +222,14 @@ Paths::Paths(const CmdLineArgs& args)
+ 		WARN_IF_ERR(StatusFromErrno());
+ 	}
+ 
++#if OS_AROS
++	// the program is in the game's drawer, next to "data"
++	return pathname.Parent();
++#else
+ 	for(size_t i = 0; i < 2; i++)	// remove "system/name.exe"
+ 		pathname = pathname.Parent();
+ 	return pathname;
++#endif
+ 
+ #endif
+ }
+diff --git a/source/ps/Profiler2.cpp b/source/ps/Profiler2.cpp
+index b7334bd..2a17ad9 100644
+--- a/source/ps/Profiler2.cpp
++++ b/source/ps/Profiler2.cpp
+@@ -206,6 +206,14 @@ void CProfiler2::EnableHTTP()
+ 		nullptr
+ 	};
+ 	m_MgContext = mg_start(MgCallback, this, options);
++#if OS_AROS
++	// (the web server is not available there, see mg_start)
++	if (!m_MgContext)
++	{
++		debug_printf("Profiler2: the HTTP server is not available on this platform\n");
++		return;
++	}
++#endif
+ 	ENSURE(m_MgContext);
+ }
+ 
+diff --git a/source/third_party/mikktspace/weldmesh.cpp b/source/third_party/mikktspace/weldmesh.cpp
+index 058f2ac..fc722c4 100644
+--- a/source/third_party/mikktspace/weldmesh.cpp
++++ b/source/third_party/mikktspace/weldmesh.cpp
+@@ -34,7 +34,7 @@
+ #include <string.h>
+ #include <assert.h>
+ 
+-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
++#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__AROS__)
+ #include <stdlib.h>  /* BSD-based OSes get their malloc stuff through here */
+ #else
+ #include <malloc.h>
+diff --git a/source/third_party/mongoose/mongoose.cpp b/source/third_party/mongoose/mongoose.cpp
+index 6dc9a11..637228d 100644
+--- a/source/third_party/mongoose/mongoose.cpp
++++ b/source/third_party/mongoose/mongoose.cpp
+@@ -4234,6 +4234,14 @@ struct mg_context *mg_start(mg_callback_t user_callback, void *user_data,
+   const char *name, *value, *default_value;
+   int i;
+ 
++#if defined(__AROS__)
++  // The server hands sockets from its listening thread to its worker
++  // threads, which bsdsocket.library does not allow (a socket belongs to
++  // the task that created it): the embedded web server is not available.
++  (void) user_callback; (void) user_data; (void) options;
++  (void) ctx; (void) name; (void) value; (void) default_value; (void) i;
++  return NULL;
++#else
+ #if defined(_WIN32) && !defined(__SYMBIAN32__)
+   WSADATA data;
+   WSAStartup(MAKEWORD(2,2), &data);
+@@ -4311,4 +4319,5 @@ struct mg_context *mg_start(mg_callback_t user_callback, void *user_data,
+   }
+ 
+   return ctx;
++#endif // __AROS__
+ }

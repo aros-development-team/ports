@@ -1,0 +1,210 @@
+# $Id$
+
+#
+#  0 A.D. (https://play0ad.com), the free historical real-time strategy game
+#  by Wildfire Games, with its engine Pyrogenesis.
+#
+#  The engine is built from the upstream "unix-build" release tarball with
+#  the AROS patch applied, the way upstream builds it: the bundled premake5
+#  (built here for the host) generates makefiles, which are then run with the
+#  AROS cross compiler. The patch adds an AROS mode to the premake scripts
+#  (--aros) and the system layer source/lib/sysdep/os/aros.
+#
+#  Libraries: SpiderMonkey 128 (contrib/development/libs/mozjs, which needs
+#  the Rust crosstool - the game is only built when the tree has one), fmt,
+#  enet and libsodium are contrib ports made for this game; the others were
+#  there already. Everything is linked statically.
+#
+#  Not built: the Atlas scenario editor (wxWidgets), the multiplayer lobby
+#  (gloox), NVTT (textures in the release data are already converted), UPnP
+#  port forwarding, the debug adapter and the tests. COLLADA models are not
+#  converted at run time either (the converter is a shared object upstream);
+#  the release data has them converted already.
+#
+#  The game data ("unix-data" tarball, 1.4 GB, free content) is fetched and
+#  installed as well: public.zip is 3.5 GB, more than one file may be on the
+#  file systems AROS uses, so it is split into parts of 1 GB (splitzip.py).
+#
+#  See README.md.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+-include $(SRCDIR)/tools/crosstools/rust.cfg
+
+#MM- ports-game : ports-game-0ad-$(TARGET_RUST)
+#MM- ports-game-0ad-yes : ports-game-0ad
+
+#MM- ports-game-0ad : \
+#MM     ports-game-0ad-bin \
+#MM     ports-game-0ad-data \
+#MM     ports-game-0ad-icons \
+#MM     ports-game-0ad-cpy
+
+#MM  ports-game-0ad-build : \
+#MM     includes \
+#MM     linklibs \
+#MM     development-sdl2 \
+#MM     development-libvorbis \
+#MM     contrib-openal-linklib \
+#MM     contrib-openal-library \
+#MM     contrib-curl \
+#MM     contrib-icu4c \
+#MM     development-libxml2 \
+#MM     development-libiconv \
+#MM     development-libs-boost \
+#MM     workbench-libs-freetype-linklib \
+#MM     workbench-libs-png-linklib \
+#MM     workbench-libs-z \
+#MM     contrib-development-libs-mozjs \
+#MM     linklibs-fmt \
+#MM     linklibs-enet \
+#MM     development-libsodium \
+#MM     ports-game-0ad-fetch \
+#MM     ports-game-0ad-premake
+
+#MM  ports-game-0ad-premake : ports-game-0ad-fetch
+#MM  ports-game-0ad-bin : ports-game-0ad-build
+#MM  ports-game-0ad-data : ports-game-0ad-fetch-data
+
+TARGETDIR       := $(AROS_CONTRIB)/Games/Strategy/0AD
+
+ZAD_VERSION     := 0.28.0
+ZAD_REPOSITORY  := https://releases.wildfiregames.com
+ZAD_ARCHIVEDIR  := $(PORTSSOURCEDIR)/0ad
+ZAD_PORTSDIR    := $(PORTSDIR)/0ad
+ZAD_SRCDIR      := $(ZAD_PORTSDIR)/0ad-$(ZAD_VERSION)
+ZAD_GENDIR      := $(GENDIR)/$(CURDIR)
+ZAD_WORKSPACE   := $(ZAD_GENDIR)/workspace
+ZAD_PREMAKEDIR  := $(ZAD_SRCDIR)/libraries/source/premake-core
+ZAD_PREMAKE     := $(ZAD_PREMAKEDIR)/bin/premake5
+ZAD_DATADIR     := $(ZAD_SRCDIR)/binaries/data
+ZAD_EXE         := $(ZAD_SRCDIR)/binaries/system/pyrogenesis
+
+####################################################################################################
+# fetch the sources and the data (both archives unpack into 0ad-<version>)
+
+%fetch mmake=ports-game-0ad-fetch archive=0ad-$(ZAD_VERSION)-unix-build suffixes="tar.xz" \
+    location=$(ZAD_ARCHIVEDIR) destination=$(ZAD_PORTSDIR) \
+    archive_origins=$(ZAD_REPOSITORY) \
+    patches_specs=0ad-$(ZAD_VERSION)-aros.diff:0ad-$(ZAD_VERSION):-p1
+
+%fetch mmake=ports-game-0ad-fetch-data archive=0ad-$(ZAD_VERSION)-unix-data suffixes="tar.xz" \
+    location=$(ZAD_ARCHIVEDIR) destination=$(ZAD_PORTSDIR) \
+    archive_origins=$(ZAD_REPOSITORY)
+
+%create_patch mmake=ports-game-0ad-create-patch archive=0ad-$(ZAD_VERSION)-unix-build suffixes="tar.xz" \
+    srcdir=0ad-$(ZAD_VERSION) location=$(ZAD_ARCHIVEDIR) destination=$(ZAD_PORTSDIR) \
+    excludes="binaries libraries .gccmachine.tmp"
+
+####################################################################################################
+# premake5, for the host (upstream's own build script; the version it shows
+# comes from "git describe" if it finds a repository above it)
+
+ZAD_HOST_CC     := $(strip $(subst $(CC_PREFIX),,$(HOST_CC)))
+
+$(ZAD_PREMAKE) :
+	@$(ECHO) "Building   premake5 for the host"
+	$(Q)cd $(ZAD_PREMAKEDIR) && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL \
+	    GIT_CEILING_DIRECTORIES=$(ZAD_PREMAKEDIR) CC="$(ZAD_HOST_CC)" JOBS=-j4 ./build.sh
+
+#MM
+ports-game-0ad-premake : $(ZAD_PREMAKE)
+
+####################################################################################################
+# the engine
+
+ZAD_CC          := $(strip $(subst $(CC_PREFIX),,$(TARGET_CC)))
+ZAD_CXX         := $(strip $(subst $(CC_PREFIX),,$(TARGET_CXX)))
+
+ZAD_OPTIONS     := --without-atlas --without-tests --without-nvtt --without-lobby \
+                   --without-miniupnpc --without-dap-interface --minimal-flags
+
+# (-D__BSD_VISIBLE: the socket headers; U_STATIC_IMPLEMENTATION: ICU is a
+# static library; --minimal-flags leaves the optimisation level to us)
+ZAD_CXXFLAGS    := $(TARGET_ISA_CFLAGS) -O2 -fno-omit-frame-pointer $(CFLAGS_EXCEPTIONS) \
+                   -I$(AROS_INCLUDES)/mozjs-128 -I$(AROS_INCLUDES)/SDL2 \
+                   -I$(AROS_INCLUDES)/libxml2 -I$(AROS_INCLUDES)/freetype \
+                   -I$(AROS_CONTRIB_INCLUDES) \
+                   -D__BSD_VISIBLE=1 -DU_STATIC_IMPLEMENTATION
+ZAD_CFLAGS      := $(TARGET_ISA_CFLAGS) -O2 -fno-omit-frame-pointer
+ZAD_LDFLAGS     := $(TARGET_ISA_CFLAGS) -nix -static-libstdc++ -L$(AROS_CONTRIB_LIB)
+
+# in link order
+ZAD_LIBS        := mozjs128 mozjs128-rust enet sodium fmt \
+                   curl ssl crypto brotlidec brotlicommon zstd \
+                   xml2 icui18n icuuc icudata freetype2.static png \
+                   vorbisfile vorbis ogg SDL2 openal \
+                   iconv bz2 lzma z atomic pthread
+
+# The generated makefiles are run by a make of their own: they use variables
+# (TARGET, ...) that this build passes down its command lines, and so cannot
+# share its job server either.
+ZAD_JOBS        ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+
+#MM
+ports-game-0ad-build :
+	@$(ECHO) "Generating 0 A.D. makefiles with premake5"
+	%mkdirs_q $(ZAD_GENDIR)
+	$(Q)cd $(ZAD_SRCDIR)/build/premake && env CC="$(ZAD_CC)" CXX="$(ZAD_CXX)" HOSTTYPE=$(AROS_TARGET_CPU) \
+	    $(ZAD_PREMAKE) --file=premake5.lua --os=linux --aros --aros-libs="$(ZAD_LIBS)" \
+	    --outpath=$(ZAD_WORKSPACE) $(ZAD_OPTIONS) gmake > $(ZAD_GENDIR)/premake.log 2>&1 \
+	    || { cat $(ZAD_GENDIR)/premake.log ; exit 1 ; }
+	@$(ECHO) "Building   0 A.D. $(ZAD_VERSION) (pyrogenesis)"
+	$(Q)env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(MAKE) -j$(ZAD_JOBS) --no-print-directory -C $(ZAD_WORKSPACE) config=release \
+	    CC="$(ZAD_CC)" CXX="$(ZAD_CXX)" AR="$(RUST_TARGET_AR)" \
+	    CFLAGS="$(ZAD_CFLAGS)" CXXFLAGS="$(ZAD_CXXFLAGS)" LDFLAGS="$(ZAD_LDFLAGS)"
+
+#MM
+ports-game-0ad-bin :
+	%mkdirs_q $(TARGETDIR)
+	@$(ECHO) "Installing 0 A.D. in $(subst $(AROSDIR)/,,$(TARGETDIR))"
+	$(Q)$(TARGET_STRIP) -o $(TARGETDIR)/0AD $(ZAD_EXE)
+	$(Q)chmod a+x $(TARGETDIR)/0AD
+	@# A library built with -fPIC gives a program AROS refuses to load
+	@# ("file is not executable"): catch that here.
+	$(Q)if $(CROSSTOOLSDIR)/$(AROS_TARGET_CPU)-aros-readelf -r $(TARGETDIR)/0AD 2>/dev/null | grep -q -E 'GOT|PLTOFF' ; then \
+	    $(ECHO) "0AD: the program contains GOT relocations (a link library was built with -fPIC)" ; exit 1 ; fi
+
+####################################################################################################
+# the game data
+#
+# data/l10n has to exist (the engine mounts it, and would try to create it).
+# splitzip.py also writes the mod's mod.json next to the parts.
+
+ZAD_PUBLIC      := $(TARGETDIR)/data/mods/public
+
+$(ZAD_PUBLIC)/public.zip : $(ZAD_DATADIR)/mods/public/public.zip $(SRCDIR)/$(CURDIR)/splitzip.py
+	@$(ECHO) "Splitting  public.zip into parts of 1 GB..."
+	%mkdirs_q $(ZAD_PUBLIC)
+	$(Q)$(RM) $(ZAD_PUBLIC)/public*.zip
+	$(Q)$(PYTHON) $(SRCDIR)/$(CURDIR)/splitzip.py $< $(ZAD_PUBLIC)
+
+#MM
+ports-game-0ad-data : $(ZAD_PUBLIC)/public.zip
+	@$(ECHO) "Copying    0 A.D. data..."
+	%mkdirs_q $(TARGETDIR)/data/mods/mod $(TARGETDIR)/data/config $(TARGETDIR)/data/l10n
+	$(Q)$(CP) -u $(ZAD_DATADIR)/mods/mod/mod.zip $(TARGETDIR)/data/mods/mod/
+	$(Q)$(CP) -u $(ZAD_DATADIR)/config/default.cfg $(ZAD_DATADIR)/config/keys.txt $(TARGETDIR)/data/config/
+
+####################################################################################################
+# icon (made from the one in the source tree) and documentation
+
+$(ZAD_PORTSDIR)/0AD.info.src : $(SRCDIR)/$(CURDIR)/0AD.info.src
+	@$(CP) $< $@
+
+#MM ports-game-0ad-iconsrc : ports-game-0ad-fetch
+#MM
+ports-game-0ad-iconsrc : $(ZAD_PORTSDIR)/0AD.info.src
+
+%build_icons mmake=ports-game-0ad-icons icons=0AD dir=$(TARGETDIR) \
+    srcdir=$(ZAD_PORTSDIR) image=0ad-$(ZAD_VERSION)/build/resources/0ad.png
+#MM ports-game-0ad-icons : ports-game-0ad-iconsrc
+
+%copy_files_q mmake=ports-game-0ad-cpy files="README.md" src=. dst=$(TARGETDIR)
+
+#MM
+ports-game-0ad-clean :
+	$(RM) -r $(TARGETDIR)
+	$(RM) -r $(ZAD_GENDIR)
+
+%common

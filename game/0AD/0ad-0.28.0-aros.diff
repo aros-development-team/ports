@@ -687,10 +687,10 @@ index 0000000..d9d1f96
 +#endif	// #ifndef INCLUDED_AMMAN
 diff --git a/source/lib/sysdep/os/aros/aros.cpp b/source/lib/sysdep/os/aros/aros.cpp
 new file mode 100644
-index 0000000..ede183a
+index 0000000..73a1785
 --- /dev/null
 +++ b/source/lib/sysdep/os/aros/aros.cpp
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,149 @@
 +/* Copyright (C) 2026 Wildfire Games.
 + *
 + * Permission is hereby granted, free of charge, to any person obtaining
@@ -732,6 +732,7 @@ index 0000000..ede183a
 +#include <proto/exec.h>
 +#include <proto/dos.h>
 +#include <proto/intuition.h>
++#include <dos/dosextens.h>
 +#include <dos/dostags.h>
 +#include <exec/memory.h>
 +#include <intuition/intuition.h>
@@ -745,6 +746,30 @@ index 0000000..ede183a
 +// run: the socket BIOs of OpenSSL (libcurl does the socket I/O itself) and
 +// the embedded web server (mg_start() refuses to start).
 +extern "C" { struct Library* SocketBase = NULL; }
++
++// The engine and the libraries it uses look for files in Unix places
++// ("/etc/openal/alsoft.conf", "/etc/ssl/...", ...). Such a path names a
++// volume that does not exist here, and DOS would answer every one of them
++// with a "Please insert volume ..." requester that blocks the program.
++// They are turned off for this process (threads inherit the setting) while
++// the game runs; started from a shell, the process is the shell's own, so
++// the previous setting is put back at exit.
++static APTR s_OldWindowPtr;
++static bool s_WindowPtrSaved = false;
++
++__attribute__((constructor)) static void aros_DisableVolumeRequesters()
++{
++	struct Process* me = (struct Process*)FindTask(NULL);
++	s_OldWindowPtr = me->pr_WindowPtr;
++	s_WindowPtrSaved = true;
++	me->pr_WindowPtr = (APTR)-1;
++}
++
++__attribute__((destructor)) static void aros_RestoreVolumeRequesters()
++{
++	if(s_WindowPtrSaved)
++		((struct Process*)FindTask(NULL))->pr_WindowPtr = s_OldWindowPtr;
++}
 +
 +size_t aros_MemoryBytes(bool total)
 +{

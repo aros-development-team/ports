@@ -1,3 +1,22 @@
+diff -ruN vice-2.4/config.sub vice-2.4.aros/config.sub
+--- vice-2.4/config.sub	2012-11-02 21:06:04.000000000 +0000
++++ vice-2.4.aros/config.sub	2026-12-03 19:00:00.000000000 +0000
+@@ -264,6 +264,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle | ppcbe \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| sh | sh[1234] | sh[24]a | sh[23]e | sh[34]eb | shbe | shle | sh[12345]le | sh3ele \
+ 	| sh64 | sh64le \
+ 	| sparc | sparc64 | sparc64b | sparc86x | sparclet | sparclite \
+@@ -343,6 +344,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* | ppcbe-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| romp-* | rs6000-* \
+ 	| sh-* | sh[1234]-* | sh[24]a-* | sh[23]e-* | sh[34]eb-* | shbe-* \
+ 	| shle-* | sh[12345]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -ruN vice-2.4/configure vice-2.4.aros/configure
 --- vice-2.4/configure	2012-11-02 21:06:04.000000000 +0000
 +++ vice-2.4.aros/configure	2013-09-08 15:11:37.183054944 +0000

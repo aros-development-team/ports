@@ -11,6 +11,12 @@ REPOSITORIES := sf://vice-emu/releases
 
 USER_INCLUDES := -I$(GENDIR)/$(CURDIR)/vice/src/arch/amigaos
 USER_CFLAGS := $(CFLAGS_GNU99) 
+#
+# The BSD names in <sys/socket.h> (PF_INET and friends) sit behind
+# __BSD_VISIBLE, and aros/features.h defaults to _XOPEN_SOURCE 500, which
+# clears it. _GNU_SOURCE is what turns those names back on.
+#
+USER_CPPFLAGS := -D_GNU_SOURCE=1
 
 %fetch_and_build mmake=ports-emulation-vice prefix=$(TARGETDIR) \
 	package=$(PACKAGE) version=$(VERSION) suffixes="tar.gz" \

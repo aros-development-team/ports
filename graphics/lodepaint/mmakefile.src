@@ -10,6 +10,23 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM    ports-graphics-lodepaint-skins
 
 #MM  ports-graphics-lodepaint-skins : ports-graphics-lodepaint-fetch
+#
+# There is no source release of lodepaint: the project publishes prebuilt
+# binaries only, so the port is built from svn r150. sourceforge serves
+# those snapshots from the repository below, but builds them on demand and
+# lets them expire again, so the archive answers 404 until it is asked for.
+#
+# To have sourceforge recreate it:
+#
+#   POST https://sourceforge.net/p/lodepaint/code/HEAD/tarball?path=
+#        (allura wants the _csrf_token cookie repeated as a form field, so
+#         fetch the same url first to pick the cookie up)
+#   GET  https://sourceforge.net/p/lodepaint/code/status?path=
+#        until it answers {"status": "ready"}
+#
+# $(ARCHBASE).zip, 4874116 bytes, is then downloadable from REPOSITORIES
+# until it expires once more.
+#
 REPOSITORIES := https://sourceforge.net/code-snapshots/svn/l/lo/lodepaint/code
 ARCHBASE     := lodepaint-code-r150-trunk
 ARCHSUFFIX  := zip

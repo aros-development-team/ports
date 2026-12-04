@@ -12,7 +12,13 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-gemdropx-quick : ports-game-gemdropx-fetch
 
-REPOSITORIES := ftp://ftp.tuxpaint.org/unix/x/gemdropx/src
+#
+# The upstream ftp host no longer answers on port 21, and its https
+# redirect serves a certificate for another name, so a mirror is tried
+# first. fetch.sh takes the origins in order and stops at the first hit.
+#
+REPOSITORIES := http://distcache.freebsd.org/ports-distfiles \
+ ftp://ftp.tuxpaint.org/unix/x/gemdropx/src
 ARCHBASE     := gemdropx-0.9
 TARGETDIR    := $(AROS_CONTRIB)/Games/Puzzle/GemDropX
 SDL_PREFIX   := $(AROS_DEVELOPER)

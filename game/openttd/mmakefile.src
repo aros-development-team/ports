@@ -58,11 +58,6 @@ OTTD_SRCDIR    := $(PORTSDIR)/$(PACKAGE)/$(ARCHBASE)
 OTTD_HOSTBUILD := $(HOSTGENDIR)/$(CURDIR)/tools
 OTTD_BUILD     := $(GENDIR)/$(CURDIR)/build
 
-# SDL2: AROS ships no SDL2Config.cmake, and the AROS toolchain file leaves
-# CMAKE_FIND_ROOT_PATH_MODE_PACKAGE unset, so a bare find_package(SDL2) happily
-# resolves the *host* SDL2 instead. cmake/aros-sdl2 supplies the target.
-OTTD_SDL2_DIR := $(SRCDIR)/$(CURDIR)/cmake/aros-sdl2
-
 # MIDI music. AROS has no fork() for extmidi and no fluidsynth port, so the
 # src/music/sdlmixer_m.cpp driver drives SDL2_mixer's built-in timidity
 # instead. Listed in link order: the static libSDL2_mixer.a has the mod and
@@ -84,9 +79,7 @@ OTTD_OPTIONS := \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DCMAKE_CXX_FLAGS="-DBSDSOCKET_NOLIBDEFINES" \
     -DCMAKE_CXX_STANDARD_LIBRARIES="-lnet $(TARGET_C_LIBS)" \
-    -DSDL2_DIR=$(OTTD_SDL2_DIR) \
-    -DAROS_SDL2_INCLUDE_DIR=$(AROS_DEVELOPER)/include/SDL2 \
-    -DAROS_SDL2_LIBRARY=$(AROS_DEVELOPER)/lib/libSDL2.a \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
     -DAROS_SDL2_MIXER_LIBRARIES="$(OTTD_SDL2_MIXER_LIBS)" \
     -DZLIB_LIBRARY=$(AROS_DEVELOPER)/lib/libz.a \
     -DZLIB_INCLUDE_DIR=$(AROS_DEVELOPER)/include \

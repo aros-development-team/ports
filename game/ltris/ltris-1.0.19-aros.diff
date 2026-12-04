@@ -56,6 +56,25 @@ diff -Naur ltris-1.0.19-orig/Makefile.in ltris-1.0.19/Makefile.in
  # Tell versions [3.59,3.63) of GNU make to not export all variables.
  # Otherwise a system limit (for SysV at least) may be exceeded.
  .NOEXPORT:
+diff -Naur ltris-1.0.19-orig/config.sub ltris-1.0.19/config.sub
+--- ltris-1.0.19-orig/config.sub	2013-10-29 16:37:31.000000000 +0100
++++ ltris-1.0.19/config.sub	2026-12-04 02:00:00.000000000 +0000
+@@ -260,6 +260,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle | ppcbe \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| sh | sh[1234] | sh[23]e | sh[34]eb | shbe | shle | sh[1234]le | sh3ele \
+ 	| sh64 | sh64le \
+ 	| sparc | sparc64 | sparc86x | sparclet | sparclite | sparcv8 | sparcv9 | sparcv9b \
+@@ -333,6 +334,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* | ppcbe-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| romp-* | rs6000-* \
+ 	| sh-* | sh[1234]-* | sh[23]e-* | sh[34]eb-* | shbe-* \
+ 	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -Naur ltris-1.0.19-orig/src/config.c ltris-1.0.19/src/config.c
 --- ltris-1.0.19-orig/src/config.c	2013-05-03 19:13:11.000000000 +0200
 +++ ltris-1.0.19/src/config.c	2013-10-29 16:37:31.000000000 +0100

@@ -1813,7 +1813,7 @@ diff -Naur lmarbles-1.0.8-orig/config.guess lmarbles-1.0.8/config.guess
  send the following data and any information you think might be
 diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
 --- lmarbles-1.0.8-orig/config.sub	2013-10-12 15:43:21.540033536 +0200
-+++ lmarbles-1.0.8/config.sub	2012-03-30 22:31:00.000000000 +0200
++++ lmarbles-1.0.8/config.sub	2026-12-04 02:00:00.000000000 +0000
 @@ -1,9 +1,10 @@
  #! /bin/sh
  # Configuration validation subroutine script.
@@ -1960,7 +1960,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	-sco*)
  		os=-sco3.2v2
  		basic_machine=`echo $1 | sed -e 's/86-.*/86-pc/'`
-@@ -225,43 +249,103 @@
+@@ -225,43 +249,104 @@
  	# Some are omitted here because they have special meanings below.
  	1750a | 580 \
  	| a29k \
@@ -2030,6 +2030,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
 -	| stormy16 | strongarm \
 -	| tahoe | thumb | tic80 | tron \
 -	| v850 \
++	| riscv | riscv32 | riscv64 \
 +	| rl78 | rx \
 +	| score \
 +	| sh | sh[1234] | sh[24]a | sh[24]aeb | sh[23]e | sh[34]eb | sheb | shbe | shle | sh[1234]le | sh3ele \
@@ -2085,7 +2086,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  
  	# We use `pc' rather than `unknown'
  	# because (1) that's what they normally are, and
-@@ -277,41 +361,80 @@
+@@ -277,41 +362,81 @@
  	# Recognize the basic CPU types with company name.
  	580-* \
  	| a29k-* \
@@ -2163,6 +2164,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
 -	| sparcv9-* | sparcv9b-* | stormy16-* | strongarm-* | sv1-* \
 -	| t3e-* | tahoe-* | thumb-* | tic30-* | tic54x-* | tic80-* | tron-* \
 -	| v850-* | vax-* \
++	| riscv-* | riscv32-* | riscv64-* \
 +	| rl78-* | romp-* | rs6000-* | rx-* \
 +	| sh-* | sh[1234]-* | sh[24]a-* | sh[24]aeb-* | sh[23]e-* | sh[34]eb-* | sheb-* | shbe-* \
 +	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
@@ -2190,7 +2192,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		;;
  	# Recognize the various machine names and aliases which stand
  	# for a CPU type and a company and sometimes even an OS.
-@@ -329,6 +452,9 @@
+@@ -329,6 +454,9 @@
  		basic_machine=a29k-amd
  		os=-udi
  		;;
@@ -2200,7 +2202,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	adobe68k)
  		basic_machine=m68010-adobe
  		os=-scout
-@@ -343,6 +469,12 @@
+@@ -343,6 +471,12 @@
  		basic_machine=a29k-none
  		os=-bsd
  		;;
@@ -2213,7 +2215,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	amdahl)
  		basic_machine=580-amdahl
  		os=-sysv
-@@ -366,6 +498,10 @@
+@@ -366,6 +500,10 @@
  		basic_machine=m68k-apollo
  		os=-bsd
  		;;
@@ -2224,7 +2226,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	aux)
  		basic_machine=m68k-apple
  		os=-aux
-@@ -374,6 +510,35 @@
+@@ -374,6 +512,35 @@
  		basic_machine=ns32k-sequent
  		os=-dynix
  		;;
@@ -2260,7 +2262,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	convex-c1)
  		basic_machine=c1-convex
  		os=-bsd
-@@ -394,30 +559,45 @@
+@@ -394,30 +561,45 @@
  		basic_machine=c38-convex
  		os=-bsd
  		;;
@@ -2314,7 +2316,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	delta | 3300 | motorola-3300 | motorola-delta \
  	      | 3300-motorola | delta-motorola)
  		basic_machine=m68k-motorola
-@@ -426,6 +606,14 @@
+@@ -426,6 +608,14 @@
  		basic_machine=m88k-motorola
  		os=-sysv3
  		;;
@@ -2329,7 +2331,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	dpx20 | dpx20-*)
  		basic_machine=rs6000-bull
  		os=-bosx
-@@ -537,7 +725,6 @@
+@@ -537,7 +727,6 @@
  	i370-ibm* | ibm*)
  		basic_machine=i370-ibm
  		;;
@@ -2337,7 +2339,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	i*86v32)
  		basic_machine=`echo $1 | sed -e 's/86.*/86-pc/'`
  		os=-sysv32
-@@ -576,6 +763,14 @@
+@@ -576,6 +765,14 @@
  		basic_machine=m68k-isi
  		os=-sysv
  		;;
@@ -2352,7 +2354,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	m88k-omron*)
  		basic_machine=m88k-omron
  		;;
-@@ -587,10 +782,17 @@
+@@ -587,10 +784,17 @@
  		basic_machine=ns32k-utek
  		os=-sysv
  		;;
@@ -2370,7 +2372,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	miniframe)
  		basic_machine=m68000-convergent
  		;;
-@@ -598,36 +800,39 @@
+@@ -598,36 +802,39 @@
  		basic_machine=m68k-atari
  		os=-mint
  		;;
@@ -2422,7 +2424,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	ncr3000)
  		basic_machine=i486-ncr
  		os=-sysv4
-@@ -692,6 +897,12 @@
+@@ -692,6 +899,12 @@
  	np1)
  		basic_machine=np1-gould
  		;;
@@ -2435,7 +2437,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	nsr-tandem)
  		basic_machine=nsr-tandem
  		;;
-@@ -699,6 +910,13 @@
+@@ -699,6 +912,13 @@
  		basic_machine=hppa1.1-oki
  		os=-proelf
  		;;
@@ -2449,7 +2451,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	OSE68000 | ose68000)
  		basic_machine=m68000-ericsson
  		os=-ose
-@@ -715,55 +933,76 @@
+@@ -715,55 +935,76 @@
  		basic_machine=i860-intel
  		os=-osf
  		;;
@@ -2538,7 +2540,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	ppc64le-* | powerpc64little-*)
  		basic_machine=powerpc64le-`echo $basic_machine | sed 's/^[^-]*-//'`
  		;;
-@@ -774,6 +1013,10 @@
+@@ -774,6 +1015,10 @@
  		basic_machine=i586-unknown
  		os=-pw32
  		;;
@@ -2549,7 +2551,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	rom68k)
  		basic_machine=m68k-rom68k
  		os=-coff
-@@ -784,10 +1027,30 @@
+@@ -784,10 +1029,30 @@
  	rtpc | rtpc-*)
  		basic_machine=romp-ibm
  		;;
@@ -2580,7 +2582,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	sequent)
  		basic_machine=i386-sequent
  		;;
-@@ -795,7 +1058,13 @@
+@@ -795,7 +1060,13 @@
  		basic_machine=sh-hitachi
  		os=-hms
  		;;
@@ -2595,7 +2597,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		basic_machine=sparclite-wrs
  		os=-vxworks
  		;;
-@@ -813,6 +1082,9 @@
+@@ -813,6 +1084,9 @@
  		basic_machine=i860-stratus
  		os=-sysv4
  		;;
@@ -2605,7 +2607,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	sun2)
  		basic_machine=m68000-sun
  		;;
-@@ -862,12 +1134,16 @@
+@@ -862,12 +1136,16 @@
  		os=-dynix
  		;;
  	t3e)
@@ -2626,7 +2628,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		;;
  	tx39)
  		basic_machine=mipstx39-unknown
-@@ -875,9 +1151,17 @@
+@@ -875,9 +1153,17 @@
  	tx39el)
  		basic_machine=mipstx39el-unknown
  		;;
@@ -2644,7 +2646,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	udi29k)
  		basic_machine=a29k-amd
  		os=-udi
-@@ -899,8 +1183,8 @@
+@@ -899,8 +1185,8 @@
  		os=-vms
  		;;
  	vpp*|vx|vx-*)
@@ -2655,7 +2657,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	vxworks960)
  		basic_machine=i960-wrs
  		os=-vxworks
-@@ -921,21 +1205,28 @@
+@@ -921,21 +1207,28 @@
  		basic_machine=hppa1.1-winbond
  		os=-proelf
  		;;
@@ -2692,7 +2694,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	none)
  		basic_machine=none-none
  		os=-none
-@@ -952,16 +1243,12 @@
+@@ -952,16 +1245,12 @@
  	op60c)
  		basic_machine=hppa1.1-oki
  		;;
@@ -2712,7 +2714,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	rs6000)
  		basic_machine=rs6000-ibm
  		;;
-@@ -978,13 +1265,13 @@
+@@ -978,13 +1267,13 @@
  	we32k)
  		basic_machine=we32k-att
  		;;
@@ -2729,7 +2731,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		basic_machine=cydra-cydrome
  		;;
  	orion)
-@@ -999,10 +1286,6 @@
+@@ -999,10 +1288,6 @@
  	pmac | pmac-mpw)
  		basic_machine=powerpc-apple
  		;;
@@ -2740,7 +2742,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	*-unknown)
  		# Make sure to match an already-canonicalized machine name.
  		;;
-@@ -1029,9 +1312,12 @@
+@@ -1029,9 +1314,12 @@
  if [ x"$os" != x"" ]
  then
  case $os in
@@ -2755,7 +2757,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	-solaris1 | -solaris1.*)
  		os=`echo $os | sed -e 's|solaris1|sunos4|'`
  		;;
-@@ -1052,23 +1338,31 @@
+@@ -1052,23 +1340,31 @@
  	# Each alternative MUST END IN A *, to match a version number.
  	# -sysv* is not here because it comes later, after sysvr4.
  	-gnu* | -bsd* | -mach* | -minix* | -genix* | -ultrix* | -irix* \
@@ -2797,7 +2799,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	# Remember, each alternative MUST END IN *, to match a version number.
  		;;
  	-qnx*)
-@@ -1080,16 +1374,21 @@
+@@ -1080,16 +1376,21 @@
  			;;
  		esac
  		;;
@@ -2821,7 +2823,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	-linux*)
  		os=`echo $os | sed -e 's|linux|linux-gnu|'`
  		;;
-@@ -1102,6 +1401,9 @@
+@@ -1102,6 +1403,9 @@
  	-opened*)
  		os=-openedition
  		;;
@@ -2831,7 +2833,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	-wince*)
  		os=-wince
  		;;
-@@ -1120,14 +1422,23 @@
+@@ -1120,14 +1424,23 @@
  	-acis*)
  		os=-aos
  		;;
@@ -2856,7 +2858,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		;;
  	-nsk*)
  		os=-nsk
-@@ -1139,6 +1450,9 @@
+@@ -1139,6 +1452,9 @@
  	-sinix*)
  		os=-sysv4
  		;;
@@ -2866,7 +2868,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	-triton*)
  		os=-sysv3
  		;;
-@@ -1166,8 +1480,22 @@
+@@ -1166,8 +1482,22 @@
  	-xenix)
  		os=-xenix
  		;;
@@ -2891,7 +2893,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		;;
  	-none)
  		;;
-@@ -1191,6 +1519,12 @@
+@@ -1191,6 +1521,12 @@
  # system, and we'll never get to this point.
  
  case $basic_machine in
@@ -2904,7 +2906,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	*-acorn)
  		os=-riscix1.2
  		;;
-@@ -1200,10 +1534,23 @@
+@@ -1200,10 +1536,23 @@
  	arm*-semi)
  		os=-aout
  		;;
@@ -2929,7 +2931,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		os=-none
  		;;
  	*-dec | vax-*)
-@@ -1217,19 +1564,22 @@
+@@ -1217,19 +1566,22 @@
  		;;
  	m68000-sun)
  		os=-sunos3
@@ -2955,7 +2957,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	*-tti)	# must be before sparc entry or we get the wrong os.
  		os=-sysv3
  		;;
-@@ -1239,9 +1589,15 @@
+@@ -1239,9 +1591,15 @@
  	*-be)
  		os=-beos
  		;;
@@ -2971,7 +2973,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  	*-wec)
  		os=-proelf
  		;;
-@@ -1293,19 +1649,19 @@
+@@ -1293,19 +1651,19 @@
  	*-next)
  		os=-nextstep3
  		;;
@@ -2995,7 +2997,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  		os=-sysv4
  		;;
  	*-masscomp)
-@@ -1344,7 +1700,7 @@
+@@ -1344,7 +1702,7 @@
  			-sunos*)
  				vendor=sun
  				;;
@@ -3004,7 +3006,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  				vendor=ibm
  				;;
  			-beos*)
-@@ -1374,10 +1730,16 @@
+@@ -1374,10 +1732,16 @@
  			-mvs* | -opened*)
  				vendor=ibm
  				;;
@@ -3022,7 +3024,7 @@ diff -Naur lmarbles-1.0.8-orig/config.sub lmarbles-1.0.8/config.sub
  				vendor=wrs
  				;;
  			-aux*)
-@@ -1401,7 +1763,7 @@
+@@ -1401,7 +1765,7 @@
  esac
  
  echo $basic_machine$os

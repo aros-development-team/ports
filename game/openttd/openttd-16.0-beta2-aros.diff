@@ -40,6 +40,23 @@ index c8212806d1..42e001e85c 100644
      link_package(SDL2 TARGET SDL2::SDL2)
      link_package(Allegro)
      link_package(FREETYPE TARGET Freetype::Freetype)
+diff --git a/cmake/CompileFlags.cmake b/cmake/CompileFlags.cmake
+index 797dc7b08e..6a39132335 100644
+--- a/cmake/CompileFlags.cmake
++++ b/cmake/CompileFlags.cmake
+@@ -122,7 +122,11 @@
+         message(FATAL_ERROR "No warning flags are set for this compiler yet; please consider creating a Pull Request to add support for this compiler.")
+     endif()
+ 
+-    if(NOT WIN32 AND NOT HAIKU)
++    # AROS programs are relocatable ELF objects with no dynamic symbol
++    # table, and its toolchain rejects -rdynamic outright. The flag
++    # therefore breaks every CMake link probe, which is what makes
++    # find_package(Threads) in CMakeLists.txt fail.
++    if(NOT WIN32 AND NOT HAIKU AND NOT AROS)
+         # rdynamic is used to get useful stack traces from crash reports.
+         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -rdynamic")
+     endif()
 diff --git a/src/debug.h b/src/debug.h
 index 183c084c6a..441b45df1a 100644
 --- a/src/debug.h
@@ -910,19 +927,26 @@ index 6032756ac2..503533cb9b 100644
  void OSOpenBrowser(const std::string &url)
  {
 diff --git a/src/os/unix/unix_main.cpp b/src/os/unix/unix_main.cpp
-index 93b57fac8b..287cc97bd5 100644
+index 93b57fac8b..6d4a6ca1f9 100644
 --- a/src/os/unix/unix_main.cpp
 +++ b/src/os/unix/unix_main.cpp
-@@ -16,6 +16,41 @@
+@@ -16,6 +16,48 @@
  #include <time.h>
  #include <signal.h>
  
 +#ifdef __AROS__
-+#include "../../debug.h"
-+
 +#include <resources/entropy.h>
 +#include <proto/exec.h>
 +#include <proto/entropy.h>
++
++/* AROS' <inline/exec.h> defines a one-argument Debug() macro for exec's
++ * Debug() call, which collides with OpenTTD's variadic Debug() logging
++ * macro. The exec headers have to be seen first for that reason, and
++ * nothing here calls exec's Debug(), so it is dropped again before
++ * OpenTTD's own definition is pulled in. */
++#undef Debug
++
++#include "../../debug.h"
 +
 +/**
 + * Get a seed from AROS' entropy.resource.
@@ -955,7 +979,7 @@ index 93b57fac8b..287cc97bd5 100644
  #include "../../safeguards.h"
  
  int CDECL main(int argc, char *argv[])
-@@ -27,9 +62,23 @@ int CDECL main(int argc, char *argv[])
+@@ -27,9 +69,23 @@
  		params.emplace_back(argv[i]);
  	}
  

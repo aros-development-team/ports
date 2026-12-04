@@ -13,7 +13,13 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-bugsquish-quick : ports-game-bugsquish-fetch
 
-REPOSITORIES := ftp://ftp.tuxpaint.org/unix/x/bugsquish/src
+#
+# The upstream ftp host no longer answers on port 21, and its https
+# redirect serves a certificate for another name, so a mirror is tried
+# first. fetch.sh takes the origins in order and stops at the first hit.
+#
+REPOSITORIES := http://distcache.freebsd.org/ports-distfiles \
+ ftp://ftp.tuxpaint.org/unix/x/bugsquish/src
 ARCHBASE     := bugsquish-0.0.6
 TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Bugsquish
 SDL_PREFIX   := $(AROS_DEVELOPER)

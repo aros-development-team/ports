@@ -93,10 +93,10 @@ index 2bbf07da..bb08adec 100644
  #define FNDELAY O_NDELAY
  #endif
 diff --git a/src/backends/unix/network.c b/src/backends/unix/network.c
-index c89637e5..e5e99ad6 100644
+index c89637e5..b602ed50 100644
 --- a/src/backends/unix/network.c
 +++ b/src/backends/unix/network.c
-@@ -44,6 +44,15 @@
+@@ -44,6 +44,34 @@
  #include <arpa/inet.h>
  #include <net/if.h>
  
@@ -107,6 +107,25 @@ index c89637e5..e5e99ad6 100644
 +#ifdef YQ2_STATIC_LINK
 +/* AROS bsdsocket lacks gai_strerror(); it is only used for log strings. */
 +#define gai_strerror(e) "getaddrinfo error"
++#endif
++
++#ifdef __AROS__
++/*
++ * AROS wraps the whole declaration block of <arpa/inet.h> in
++ * #if !defined(__AROS__), and <netdb.h> declares struct addrinfo but none
++ * of the resolver calls, so none of these have a prototype here. The
++ * symbols come from aros_netstub.c; declare them so the calls are not
++ * built from implicit declarations, which this compiler rejects and which
++ * would truncate the pointer inet_ntop returns.
++ */
++const char *inet_ntop(int, const void *, char *, socklen_t);
++int inet_pton(int, const char *, void *);
++int getaddrinfo(const char *, const char *, const struct addrinfo *,
++                struct addrinfo **);
++void freeaddrinfo(struct addrinfo *);
++int getnameinfo(const struct sockaddr *, socklen_t, char *, socklen_t,
++                char *, socklen_t, int);
++unsigned int if_nametoindex(const char *);
 +#endif
 +
  netadr_t net_local_adr;

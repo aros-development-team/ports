@@ -23,7 +23,11 @@ YQUAKE2_SRCDIR := $(PORTSDIR)/yquake2/$(ARCHBASE)
 # elf.library dlopen isn't available on this AROS, so everything is
 # STATIC-linked into one `quake2` binary (-DYQ2_STATIC_LINK). gl1 =
 # OpenGL 1.4 fixed-function (matches the vc4 Mesa driver); sound via SDL.
-YQUAKE2_CC := $(CC) $(TARGET_SYSROOT) $(CFLAGS) -fno-common -DYQ2_STATIC_LINK
+# _GNU_SOURCE is what exposes setenv() from AROS' posixc <stdlib.h>;
+# without it main.c builds it from an implicit declaration, which this
+# compiler rejects.
+YQUAKE2_CC := $(CC) $(TARGET_SYSROOT) $(CFLAGS) -fno-common -DYQ2_STATIC_LINK \
+    -D_GNU_SOURCE
 
 YQUAKE2_MAKE_OPTS := \
     YQ2_OSTYPE=AROS \

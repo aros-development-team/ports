@@ -20,14 +20,17 @@ TARGETDIR         := $(AROS_CONTRIB)/Games/FPS/EDuke32
 #MM    ports-game-eduke32-fetch \
 #MM    contrib-sdl2
 
+# TARGET_CXX and TARGET_STRIP are named explicitly: the build config sets
+# CC, AS, AR and RANLIB to the cross tools, but leaves CXX and STRIP alone,
+# so $(CXX) would reach make's built-in g++ and $(STRIP) would be empty.
 EDUKE32_MAKE_OPTS := \
     PLATFORM=AROS \
-    CC="$(CC) $(TARGET_SYSROOT) $(CFLAGS)" \
-    CXX="$(CXX) $(TARGET_SYSROOT) $(CFLAGS)" \
-    AS="$(AS)" \
+    CC="$(TARGET_CC) $(TARGET_SYSROOT) $(CFLAGS)" \
+    CXX="$(TARGET_CXX) $(TARGET_SYSROOT) $(CFLAGS)" \
+    AS="$(TARGET_AS)" \
     AR="$(AR)" \
     RANLIB="$(RANLIB)" \
-    STRIP="$(STRIP)" \
+    STRIP="$(TARGET_STRIP)" \
     AROS_LIB="$(AROS_LIB)" \
     RENDERTYPE=SDL \
     SDL_TARGET=2 \

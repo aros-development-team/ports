@@ -33,7 +33,7 @@ diff --color -ruN a/Common.mak b/Common.mak
 +    COMPILERFLAGS += -D__AROS__ -DAROS -D_GNU_SOURCE=1 -D_REENTRANT
 +    LIBDIRS += -L$(AROS_LIB)
 +    LINKERFLAGS += -Wl,-e,__startup_entry -Wl,--allow-multiple-definition -Wl,--defsym,__eh_frame_start=0 -Wl,--defsym,__eh_frame_end=0
-+    LINKERFLAGS += $(AROS_LIB)/startup.o $(AROS_LIB)/cxx-startup.o $(AROS_LIB)/arm-exidx-unwind.o
++    LINKERFLAGS += $(AROS_LIB)/startup.o $(AROS_LIB)/cxx-startup.o $(wildcard $(AROS_LIB)/arm-exidx-unwind.o)
  else ifeq ($(SUBPLATFORM),LINUX)
      # Locate .so files
      LINKERFLAGS += -Wl,-rpath,'$$ORIGIN' -Wl,-z,origin

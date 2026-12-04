@@ -13,7 +13,12 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-text-gocr-cpy : ports-text-gocr-fetch
 
-REPOSITORIES := http://www-e.uni-magdeburg.de/jschulen/ocr/
+#
+# The upstream host no longer answers at all, so a mirror is tried first.
+# fetch.sh takes the origins in order and stops at the first hit.
+#
+REPOSITORIES := http://distcache.freebsd.org/ports-distfiles \
+ http://www-e.uni-magdeburg.de/jschulen/ocr/
 ARCHBASE     := gocr-0.49
 TARGETDIR    := $(AROS_CONTRIB)/Utilities/Text/Gocr
 

@@ -2141,6 +2141,25 @@ diff -Naur gnujump-1.0.8-orig/config.h.in gnujump-1.0.8/config.h.in
     the CoreFoundation framework. */
  #undef HAVE_CFPREFERENCESCOPYAPPVALUE
  
+diff -Naur gnujump-1.0.8-orig/config.sub gnujump-1.0.8/config.sub
+--- gnujump-1.0.8-orig/config.sub	2012-04-14 17:21:47.000000000 +0000
++++ gnujump-1.0.8/config.sub	2026-12-04 02:00:00.000000000 +0000
+@@ -298,6 +298,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| rl78 | rx \
+ 	| score \
+ 	| sh | sh[1234] | sh[24]a | sh[24]aeb | sh[23]e | sh[34]eb | sheb | shbe | shle | sh[1234]le | sh3ele \
+@@ -413,6 +414,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| rl78-* | romp-* | rs6000-* | rx-* \
+ 	| sh-* | sh[1234]-* | sh[24]a-* | sh[24]aeb-* | sh[23]e-* | sh[34]eb-* | sheb-* | shbe-* \
+ 	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -Naur gnujump-1.0.8-orig/configure gnujump-1.0.8/configure
 --- gnujump-1.0.8-orig/configure	2017-08-03 00:17:58.983142010 +0200
 +++ gnujump-1.0.8/configure	2017-08-03 00:35:43.755368554 +0200

@@ -16,7 +16,13 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-defendguin-quick : ports-game-defendguin-fetch
 
-REPOSITORIES := ftp://ftp.tuxpaint.org/unix/x/defendguin/src
+#
+# The upstream ftp host no longer answers on port 21, and its https
+# redirect serves a certificate for another name, so a mirror is tried
+# first. fetch.sh takes the origins in order and stops at the first hit.
+#
+REPOSITORIES := http://distcache.freebsd.org/ports-distfiles \
+ ftp://ftp.tuxpaint.org/unix/x/defendguin/src
 ARCHBASE     := defendguin-0.0.12
 TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Defendguin
 SDL_PREFIX   := $(AROS_DEVELOPER)

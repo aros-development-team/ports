@@ -1,3 +1,22 @@
+diff -Naur pushover-0.0.5-orig/config_aux/config.sub pushover-0.0.5/config_aux/config.sub
+--- pushover-0.0.5-orig/config_aux/config.sub	2013-05-17 18:23:53.000000000 +0100
++++ pushover-0.0.5/config_aux/config.sub	2026-12-04 10:59:26.575152382 +0000
+@@ -304,6 +304,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| rl78 | rx \
+ 	| score \
+ 	| sh | sh[1234] | sh[24]a | sh[24]aeb | sh[23]e | sh[34]eb | sheb | shbe | shle | sh[1234]le | sh3ele \
+@@ -421,6 +422,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| rl78-* | romp-* | rs6000-* | rx-* \
+ 	| sh-* | sh[1234]-* | sh[24]a-* | sh[24]aeb-* | sh[23]e-* | sh[34]eb-* | sheb-* | shbe-* \
+ 	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -Naur pushover-0.0.5-orig/src/main.cpp pushover-0.0.5/src/main.cpp
 --- pushover-0.0.5-orig/src/main.cpp	2013-10-20 15:34:02.820714057 +0200
 +++ pushover-0.0.5/src/main.cpp	2013-05-19 17:51:54.000000000 +0200

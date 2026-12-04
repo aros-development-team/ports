@@ -42,17 +42,19 @@ Command line options are upstream's, e.g.
   (`splitzip.py`); the engine reads all archives it finds in a mod's drawer.
   Mods from other sources that are larger than the file system allows have
   to be split the same way.
-- **The script engine has no JIT.** SpiderMonkey runs its interpreter only,
-  so the simulation and the AI are slower than on other platforms.
+- **The script engine's JIT compilers are on** (x86_64 and riscv64), without
+  WebAssembly. Their code lives in one 140 MB block of memory that is
+  allocated when the game starts.
 - **No multiplayer lobby, no Atlas editor**, no UPnP port forwarding, no
   run-time conversion of COLLADA models and PNG textures (the release data
   has both converted already; some third-party mods ship unconverted files).
 - **The built-in web servers are off**: the profiler's HTTP interface and the
   reinforcement learning interface.
-- **Multiplayer does not work yet.** The engine creates its network host in
-  the main thread and services it in a worker thread; with bsdsocket.library
-  a socket belongs to the task that created it. Hosting and joining have to
-  be changed to create the host in the thread that uses it.
+- **Multiplayer** (hosting and joining by address) needs a TCP/IP stack
+  whose bsdsocket.library can share a base among the threads of a program
+  (`SBTC_CAN_SHARE_LIBRARY_BASES`), as the engine creates its network host
+  in the main thread and services it in a worker thread. Tested over the
+  loopback interface only.
 - Paths: the game's drawer is found through `PROGDIR:`; there are no per-user
   directories.
 

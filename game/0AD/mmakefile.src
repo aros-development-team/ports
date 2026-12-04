@@ -64,6 +64,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-0ad-premake : ports-game-0ad-fetch
 #MM  ports-game-0ad-bin : ports-game-0ad-build
+#MM  ports-game-0ad-checkgot : ports-game-0ad-bin
 #MM  ports-game-0ad-data : ports-game-0ad-fetch-data
 
 TARGETDIR       := $(AROS_CONTRIB)/Games/Strategy/0AD
@@ -160,10 +161,15 @@ ports-game-0ad-bin :
 	@$(ECHO) "Installing 0 A.D. in $(subst $(AROSDIR)/,,$(TARGETDIR))"
 	$(Q)$(TARGET_STRIP) -o $(TARGETDIR)/0AD $(ZAD_EXE)
 	$(Q)chmod a+x $(TARGETDIR)/0AD
-	@# A library built with -fPIC gives a program AROS refuses to load
-	@# ("file is not executable"): catch that here.
-	$(Q)if $(CROSSTOOLSDIR)/$(AROS_TARGET_CPU)-aros-readelf -r $(TARGETDIR)/0AD 2>/dev/null | grep -q -E 'GOT|PLTOFF' ; then \
-	    $(ECHO) "0AD: the program contains GOT relocations (a link library was built with -fPIC)" ; exit 1 ; fi
+
+####################################################################################################
+# A library built with -fPIC gives a program AROS refuses to load ("file is
+# not executable"). This looks for that, and is deliberately not part of the
+# build: run it when testing a new dependency or toolchain.
+
+#MM
+ports-game-0ad-checkgot :
+	$(Q)$(PYTHON) $(SRCDIR)/$(CURDIR)/checkgot.py $(TARGETDIR)/0AD
 
 ####################################################################################################
 # the game data

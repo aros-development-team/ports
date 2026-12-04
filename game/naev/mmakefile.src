@@ -26,14 +26,19 @@ USER_INCLUDES := -I$(AROS_INCLUDES) -I$(AROS_INCLUDES)/libxml2 -I$(AROS_CONTRIB_
 
 NOWARN_FLAGS := $(NOWARN_STRINGOP_OVERFLOW)
 USER_CFLAGS   := $(COMPILER_COMMON_CFLAGS) $(NOWARN_FLAGS)
-USER_CPPFLAGS := -D_XOPEN_SOURCE=600L
+USER_CPPFLAGS := -D_GNU_SOURCE
 
+#
+# -logg is listed explicitly: configure finds vorbis without it, and these
+# are static libraries, so vorbis's ogg references are not resolved
+# transitively. LIBS lands at the end of the link line, after -lvorbis.
+#
 EXTRAOPTIONS  := \
         --with-sdl2=no \
         --with-sdlmixer=yes \
         FREETYPE_CFLAGS='-I$(AROS_INCLUDES)/freetype' \
         FREETYPE_LIBS='-lfreetype2' \
-        LIBS='-lcrypto -lnet -lbz2 -lz'
+        LIBS='-lcrypto -lnet -lbz2 -lz -logg'
 
 %fetch_and_build mmake=ports-game-naev prefix=$(TARGETDIR) \
         package=$(PACKAGE) version=$(VERSION) suffixes="tar.bz2" \

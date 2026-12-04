@@ -1,3 +1,22 @@
+diff -ruN abuse-0.8/.auto/config.sub abuse-0.8.aros/.auto/config.sub
+--- abuse-0.8/.auto/config.sub	2011-05-09 11:06:36.000000000 +0000
++++ abuse-0.8.aros/.auto/config.sub	2026-12-03 20:00:00.000000000 +0000
+@@ -288,6 +288,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle | ppcbe \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| rx \
+ 	| score \
+ 	| sh | sh[1234] | sh[24]a | sh[24]aeb | sh[23]e | sh[34]eb | sheb | shbe | shle | sh[1234]le | sh3ele \
+@@ -374,6 +375,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* | ppcbe-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| romp-* | rs6000-* | rx-* \
+ 	| sh-* | sh[1234]-* | sh[24]a-* | sh[24]aeb-* | sh[23]e-* | sh[34]eb-* | sheb-* | shbe-* \
+ 	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -ruN abuse-0.8/configure abuse-0.8.aros/configure
 --- abuse-0.8/configure	2011-05-09 11:06:36.000000000 +0000
 +++ abuse-0.8.aros/configure	2021-01-19 01:07:22.020000000 +0000

@@ -1,0 +1,410 @@
+diff -ruN endless-sky-0.11.4/CMakeLists.txt endless-sky-0.11.4.aros/CMakeLists.txt
+--- endless-sky-0.11.4/CMakeLists.txt	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/CMakeLists.txt	2026-12-04 15:17:37.869952001 +0000
+@@ -73,6 +73,15 @@
+ 	HOMEPAGE_URL https://endless-sky.github.io/
+ 	LANGUAGES CXX)
+ 
++if(AROS)
++	# Linking with LTO ends in an internal compiler error inside the
++	# partitioner (lto/lto-partition.cc:248). This has to come after
++	# project(): AROS is defined by the platform file loaded there. A -D
++	# cannot do it either, since the setting above is a plain variable and
++	# would shadow the cache entry.
++	set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE FALSE)
++endif()
++
+ # Find the needed library dependencies.
+ if(ES_USE_SDL3)
+ 	find_package(SDL3 REQUIRED CONFIG REQUIRED COMPONENTS SDL3)
+@@ -83,7 +92,19 @@
+ endif()
+ find_package(PNG REQUIRED)
+ find_package(JPEG REQUIRED)
+-find_package(libavif REQUIRED)
++# AROS has no libavif port. The game's own images are all png, so an AROS
++# build reads png and jpeg and simply does not recognise .avif content.
++if(AROS)
++	set(ES_AVIF_LIBRARIES "")
++	# Everything is linked statically here, so FLAC does not drag libogg in
++	# by itself: flac.pc names ogg under Requires.private, which pkg-config
++	# only reports for a static query. It is listed after FLAC below.
++	set(ES_AROS_EXTRA_LIBRARIES ogg)
++else()
++	find_package(libavif REQUIRED)
++	set(ES_AVIF_LIBRARIES avif)
++	set(ES_AROS_EXTRA_LIBRARIES "")
++endif()
+ if(NOT APPLE)
+ 	find_package(GLEW REQUIRED)
+ endif()
+@@ -187,8 +208,9 @@
+ endif()
+ 
+ # Link with the general libraries.
+-target_link_libraries(ExternalLibraries INTERFACE ${SDL_LIBRARIES} PNG::PNG JPEG::JPEG avif
+-	OpenAL::OpenAL ${MINIZIP_LIBRARIES} FLAC::FLAC++ "$<IF:$<CONFIG:Debug>,${LIBMAD_LIB_DEBUG},${LIBMAD_LIB_RELEASE}>")
++target_link_libraries(ExternalLibraries INTERFACE ${SDL_LIBRARIES} PNG::PNG JPEG::JPEG ${ES_AVIF_LIBRARIES}
++	OpenAL::OpenAL ${MINIZIP_LIBRARIES} FLAC::FLAC++ ${ES_AROS_EXTRA_LIBRARIES}
++	"$<IF:$<CONFIG:Debug>,${LIBMAD_LIB_DEBUG},${LIBMAD_LIB_RELEASE}>")
+ 
+ # Link the needed OS-specific dependencies, if any.
+ if(WIN32)
+@@ -360,6 +382,21 @@
+ 		# Clear the previous contents of the installation directory to prevent data conflicts.
+ 		"RMDir /r $INSTDIR")
+ 	include(CPack)
++elseif(AROS)
++	# AROS programs keep their data beside the executable and reach it
++	# through PROGDIR:, so everything goes into the prefix itself. Files.cpp
++	# walks up from the executable looking for credits.txt, which this
++	# layout satisfies at the first try.
++	install(TARGETS EndlessSky CONFIGURATIONS Release RUNTIME DESTINATION .)
++	install(DIRECTORY data DESTINATION .)
++	install(DIRECTORY images DESTINATION .)
++	install(DIRECTORY shaders DESTINATION .)
++	install(DIRECTORY sounds DESTINATION .)
++	install(FILES credits.txt DESTINATION .)
++	install(FILES keys.txt DESTINATION .)
++	install(FILES copyright DESTINATION .)
++	install(FILES changelog DESTINATION .)
++	install(FILES license.txt DESTINATION .)
+ elseif(UNIX)
+ 	# Install the binary.
+ 	install(TARGETS EndlessSky CONFIGURATIONS Release RUNTIME DESTINATION games)
+@@ -400,7 +437,11 @@
+ endif()
+ 
+ # Create symlink to compile_commands.json from build/ so it's LSP-discoverable.
+-execute_process(
+-	COMMAND ${CMAKE_COMMAND} -E create_symlink
+-	${CMAKE_BINARY_DIR}/compile_commands.json
+-	${CMAKE_CURRENT_SOURCE_DIR}/build/compile_commands.json)
++# Only where that directory is the build directory: a port builds out of
++# tree, so there is nothing to link it into and cmake fails outright.
++if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/build)
++	execute_process(
++		COMMAND ${CMAKE_COMMAND} -E create_symlink
++		${CMAKE_BINARY_DIR}/compile_commands.json
++		${CMAKE_CURRENT_SOURCE_DIR}/build/compile_commands.json)
++endif()
+diff -ruN endless-sky-0.11.4/source/aros/uuid_compat.cpp endless-sky-0.11.4.aros/source/aros/uuid_compat.cpp
+--- endless-sky-0.11.4/source/aros/uuid_compat.cpp	1970-01-01 00:00:00.000000000 +0000
++++ endless-sky-0.11.4.aros/source/aros/uuid_compat.cpp	2026-12-04 14:27:14.841772481 +0000
+@@ -0,0 +1,90 @@
++/* Copyright (c) 2026 by The AROS Development Team
++
++Endless Sky is free software: you can redistribute it and/or modify it under the
++terms of the GNU General Public License as published by the Free Software
++Foundation, either version 3 of the License, or (at your option) any later version.
++
++Endless Sky is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
++PARTICULAR PURPOSE. See the GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License along with
++this program. If not, see <https://www.gnu.org/licenses/>.
++*/
++
++// uuid_compat.h is deliberately not included here: it declares uuid_t as the
++// packed 16 byte form libuuid uses, while uuid.library's own header declares a
++// uuid_t struct, and the two cannot both be named in one translation unit.
++// An array parameter decays to a pointer, so the definitions below have the
++// same types as those declarations and link against them.
++
++#include <libraries/uuid.h>
++#include <proto/uuid.h>
++
++#include <cstring>
++
++namespace {
++	uuid_t Unpack(const unsigned char *packed)
++	{
++		uuid_t value;
++		UUID_Unpack(packed, &value);
++		return value;
++	}
++}
++
++
++
++void uuid_copy(unsigned char *destination, const unsigned char *source)
++{
++	std::memcpy(destination, source, 16);
++}
++
++
++
++// UUID_Parse answers 1 for success and 0 for a malformed string, where libuuid
++// answers 0 and -1, so the result is translated rather than passed on.
++int uuid_parse(const char *in, unsigned char *out)
++{
++	uuid_t value;
++	if(!UUID_Parse(in, &value))
++		return -1;
++	UUID_Pack(&value, out);
++	return 0;
++}
++
++
++
++void uuid_unparse_lower(const unsigned char *id, char *out)
++{
++	// UUID_Unparse already writes lowercase into UUID_STRLEN + 1 bytes.
++	uuid_t value = Unpack(id);
++	UUID_Unparse(&value, out);
++}
++
++
++
++int uuid_compare(const unsigned char *a, const unsigned char *b)
++{
++	uuid_t first = Unpack(a);
++	uuid_t second = Unpack(b);
++	return UUID_Compare(&first, &second);
++}
++
++
++
++void uuid_generate_random(unsigned char *out)
++{
++	uuid_t value;
++	UUID_Generate(UUID_TYPE_DCE_RANDOM, &value);
++	UUID_Pack(&value, out);
++}
++
++
++
++int uuid_is_null(const unsigned char *id)
++{
++	uuid_t value = Unpack(id);
++	uuid_t nil;
++	UUID_Clear(&nil);
++	return UUID_Compare(&value, &nil) == 0;
++}
+diff -ruN endless-sky-0.11.4/source/aros/uuid_compat.h endless-sky-0.11.4.aros/source/aros/uuid_compat.h
+--- endless-sky-0.11.4/source/aros/uuid_compat.h	1970-01-01 00:00:00.000000000 +0000
++++ endless-sky-0.11.4.aros/source/aros/uuid_compat.h	2026-12-04 14:26:45.404711243 +0000
+@@ -0,0 +1,37 @@
++/* Copyright (c) 2026 by The AROS Development Team
++
++Endless Sky is free software: you can redistribute it and/or modify it under the
++terms of the GNU General Public License as published by the Free Software
++Foundation, either version 3 of the License, or (at your option) any later version.
++
++Endless Sky is distributed in the hope that it will be useful, but WITHOUT ANY
++WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
++PARTICULAR PURPOSE. See the GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License along with
++this program. If not, see <https://www.gnu.org/licenses/>.
++*/
++
++#ifndef ES_AROS_UUID_COMPAT_H_
++#define ES_AROS_UUID_COMPAT_H_
++
++// AROS has uuid.library rather than util-linux's libuuid, so the calls EsUuid
++// makes are declared here with the same names and shapes and implemented on
++// top of the library in uuid_compat.cpp.
++//
++// Deliberately no AROS headers: EsUuid.h reaches most of the game through
++// Ship.h, and <exec/types.h> defines STATIC, CONST and VOID as the C keywords
++// while <exec/ports.h> defines a struct Message, all of which collide with the
++// game's own names. The uuid is held in the same packed 16 byte form libuuid
++// uses, which uuid.library converts to and from.
++
++typedef unsigned char uuid_t[16];
++
++void uuid_copy(uuid_t destination, const uuid_t source);
++int uuid_parse(const char *in, uuid_t out);
++void uuid_unparse_lower(const uuid_t id, char *out);
++int uuid_compare(const uuid_t a, const uuid_t b);
++void uuid_generate_random(uuid_t out);
++int uuid_is_null(const uuid_t id);
++
++#endif
+diff -ruN endless-sky-0.11.4/source/CMakeLists.txt endless-sky-0.11.4.aros/source/CMakeLists.txt
+--- endless-sky-0.11.4/source/CMakeLists.txt	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/CMakeLists.txt	2026-12-04 14:27:14.852216281 +0000
+@@ -493,6 +493,13 @@
+ 	text/WrappedText.h
+ )
+ 
++if(AROS)
++	target_sources(EndlessSkyLib PRIVATE
++		aros/uuid_compat.cpp
++		aros/uuid_compat.h
++	)
++endif()
++
+ if(WIN32)
+ 	target_sources(EndlessSkyLib PRIVATE
+ 		windows/TimerResolutionGuard.cpp
+diff -ruN endless-sky-0.11.4/source/EsUuid.cpp endless-sky-0.11.4.aros/source/EsUuid.cpp
+--- endless-sky-0.11.4/source/EsUuid.cpp	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/EsUuid.cpp	2026-12-04 14:18:38.396934964 +0000
+@@ -22,6 +22,8 @@
+ #define STRICT
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
++#elif defined(__AROS__)
++#include "aros/uuid_compat.h"
+ #else
+ #include <uuid/uuid.h>
+ #endif
+diff -ruN endless-sky-0.11.4/source/EsUuid.h endless-sky-0.11.4.aros/source/EsUuid.h
+--- endless-sky-0.11.4/source/EsUuid.h	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/EsUuid.h	2026-12-04 14:18:38.396814764 +0000
+@@ -19,6 +19,8 @@
+ // Don't include <windows.h>, which will shadow our Rectangle class.
+ #define RPC_NO_WINDOWS_H
+ #include <rpc.h>
++#elif defined(__AROS__)
++#include "aros/uuid_compat.h"
+ #else
+ #include <uuid/uuid.h>
+ #endif
+diff -ruN endless-sky-0.11.4/source/image/ImageBuffer.cpp endless-sky-0.11.4.aros/source/image/ImageBuffer.cpp
+--- endless-sky-0.11.4/source/image/ImageBuffer.cpp	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/image/ImageBuffer.cpp	2026-12-04 14:49:46.030693649 +0000
+@@ -19,7 +19,9 @@
+ #include "ImageFileData.h"
+ #include "../Logger.h"
+ 
++#ifndef __AROS__
+ #include <avif/avif.h>
++#endif
+ #include <jpeglib.h>
+ #include <png.h>
+ 
+@@ -34,7 +36,13 @@
+ namespace {
+ 	const set<string> PNG_EXTENSIONS{".png"};
+ 	const set<string> JPG_EXTENSIONS{".jpg", ".jpeg", ".jpe"};
++#ifdef __AROS__
++	// Without libavif these files cannot be read, so claim no extensions
++	// rather than accept them and fail later.
++	const set<string> AVIF_EXTENSIONS;
++#else
+ 	const set<string> AVIF_EXTENSIONS{".avif", ".avifs"};
++#endif
+ 	const set<string> IMAGE_EXTENSIONS = []()
+ 	{
+ 		set<string> extensions(PNG_EXTENSIONS);
+@@ -46,8 +54,10 @@
+ 
+ 	bool ReadPNG(const filesystem::path &path, ImageBuffer &buffer, int frame, bool onlyDimensions);
+ 	bool ReadJPG(const filesystem::path &path, ImageBuffer &buffer, int frame, bool onlyDimensions);
++#ifndef __AROS__
+ 	int ReadAVIF(const filesystem::path &path, ImageBuffer &buffer, int frame, bool alphaPreMultiplied,
+ 		bool onlyDimensions);
++#endif
+ 	void Premultiply(ImageBuffer &buffer, int frame, BlendingMode additive);
+ }
+ 
+@@ -225,7 +235,11 @@
+ 	else if(isJPG)
+ 		loaded = ReadJPG(data.path, *this, frame, onlyDimensions);
+ 	else
++#ifdef __AROS__
++		return false;
++#else
+ 		loaded = ReadAVIF(data.path, *this, frame, isAlphaPreMultiplied, onlyDimensions);
++#endif
+ 
+ 	if(loaded <= 0)
+ 		return 0;
+@@ -370,7 +384,14 @@
+ 
+ 		jpeg_mem_src(&cinfo, reinterpret_cast<const unsigned char *>(data.data()), data.size());
+ 		jpeg_read_header(&cinfo, true);
++#ifdef __AROS__
++		// The IJG library AROS carries has no JCS_EXT_* colour spaces, so the
++		// scanlines are read as RGB and expanded below into the RGBA the
++		// buffer holds.
++		cinfo.out_color_space = JCS_RGB;
++#else
+ 		cinfo.out_color_space = JCS_EXT_RGBA;
++#endif
+ 
+ 		// MAYBE: Reading in lots of images in a 32-bit process gets really hairy using the standard approach due to
+ 		// contiguous memory layout requirements. Investigate using an iterative loading scheme for large images.
+@@ -408,12 +429,33 @@
+ 		}
+ 
+ 		// Read the file.
++#ifdef __AROS__
++		// One scanline at a time, since the decoded row is three bytes per
++		// pixel and the buffer holds four. The bytes are written in the same
++		// order JCS_EXT_RGBA would have produced, with an opaque alpha.
++		vector<JSAMPLE> row(static_cast<size_t>(width) * 3);
++		for(int y = 0; y < height; ++y)
++		{
++			JSAMPLE *rowPointer = row.data();
++			if(jpeg_read_scanlines(&cinfo, &rowPointer, 1) != 1)
++				break;
++			unsigned char *out = reinterpret_cast<unsigned char *>(buffer.Begin(y, frame));
++			for(int x = 0; x < width; ++x)
++			{
++				out[4 * x] = row[3 * x];
++				out[4 * x + 1] = row[3 * x + 1];
++				out[4 * x + 2] = row[3 * x + 2];
++				out[4 * x + 3] = 255;
++			}
++		}
++#else
+ 		vector<JSAMPLE *> rows(height, nullptr);
+ 		for(int y = 0; y < height; ++y)
+ 			rows[y] = reinterpret_cast<JSAMPLE *>(buffer.Begin(y, frame));
+ 
+ 		while(height)
+ 			height -= jpeg_read_scanlines(&cinfo, &rows.front() + cinfo.output_scanline, height);
++#endif
+ 
+ 		jpeg_finish_decompress(&cinfo);
+ 		jpeg_destroy_decompress(&cinfo);
+@@ -423,6 +465,7 @@
+ 
+ 
+ 
++#ifndef __AROS__
+ 	// Read an AVIF file, and return the number of frames. This might be
+ 	// greater than the number of frames in the file due to frame time corrections.
+ 	// Since sprite animation properties are not visible here, we take the shortest frame
+@@ -555,6 +598,7 @@
+ 
+ 		return bufferFrameCount;
+ 	}
++#endif
+ 
+ 
+ 
+diff -ruN endless-sky-0.11.4/source/main.cpp endless-sky-0.11.4.aros/source/main.cpp
+--- endless-sky-0.11.4/source/main.cpp	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/main.cpp	2026-12-04 14:54:38.664557610 +0000
+@@ -551,6 +551,11 @@
+ 					static mach_msg_type_number_t infoSize = MACH_TASK_BASIC_INFO_COUNT;
+ 					task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &infoSize);
+ 					virtualMemoryUse = info.virtual_size;
++#elif defined(__AROS__)
++					// AROS has neither procfs nor getpagesize(), and there is no
++					// per task equivalent to read, so this line of the performance
++					// overlay reports nothing rather than a wrong figure.
++					virtualMemoryUse = 0;
+ #else
+ 					static string statmStr;
+ 					ifstream statm{"/proc/self/statm"};
+diff -ruN endless-sky-0.11.4/source/opengl.cpp endless-sky-0.11.4.aros/source/opengl.cpp
+--- endless-sky-0.11.4/source/opengl.cpp	2026-10-31 17:06:56.000000000 +0000
++++ endless-sky-0.11.4.aros/source/opengl.cpp	2026-12-04 14:39:41.187154491 +0000
+@@ -15,7 +15,9 @@
+ 
+ #include "opengl.h"
+ 
+-#if !defined(__APPLE__) && !defined(ES_GLES)
++// AROS has no GLX or WGL: GLEW there is the core header only, and the
++// swap control extensions below are never consulted on this platform.
++#if !defined(__APPLE__) && !defined(ES_GLES) && !defined(__AROS__)
+ #ifdef _WIN32
+ #include <GL/wglew.h>
+ #else

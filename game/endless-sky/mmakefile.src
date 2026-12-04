@@ -1,0 +1,87 @@
+# $Id$
+
+#
+#  This is the AROS specific top level mmakefile to build Endless Sky.
+#  It correctly configures/invokes cmake to build the port for any AROS CPU.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+PACKAGE        := endless-sky
+VERSION        := 0.11.4
+ARCHBASE       := v$(VERSION)
+ES_SRCDIR      := $(PORTSDIR)/$(PACKAGE)/$(PACKAGE)-$(VERSION)
+ES_EXEDIR      := $(AROS_CONTRIB)/Games/Misc/EndlessSky
+REPOSITORIES   := https://github.com/endless-sky/endless-sky/archive/refs/tags
+
+#MM- ports-game-endless-sky-libs : \
+#MM     includes linklibs contrib-sdl2 workbench-libs-mesa-linklib \
+#MM     ports-libs-glew workbench-libs-png-linklib workbench-libs-jpeg-linklib \
+#MM     contrib-openal development-libflac workbench-libs-z \
+#MM     linklibs-minizip-static workbench-libs-minizip-includes-copy \
+#MM     workbench-libs-minizip-pkgc linklibs-pthread
+
+#MM- ports-game : ports-game-endless-sky
+
+#MM ports-game-endless-sky : ports-game-endless-sky-libs ports-game-endless-sky-fetch
+
+NOWARN_FLAGS   := $(NOWARN_ERROR) $(NOWARN_UNUSED_VARIABLE) \
+        $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_MISLEADING_INDENTATION) \
+        $(NOWARN_MAYBE_UNINITIALIZED) $(NOWARN_IMPLICIT_FALLTHROUGH) \
+        $(NOWARN_STRINGOP_OVERFLOW) $(NOWARN_DEPRECATED_DECLARATIONS)
+
+# mad.h will not compile until a fixed point mode is chosen. The game only
+# uses mad_fixed_t, which is a plain typedef, so none of the modes' macros
+# are reached here and the portable one serves; the library itself was built
+# with whatever contrib/MultiMedia/mad picked for this CPU.
+ES_MAD_FPM     := -DFPM_DEFAULT
+
+USER_INCLUDES  := -I$(AROS_CONTRIB_INCLUDES)
+USER_CFLAGS    := $(NOWARN_FLAGS) $(ES_MAD_FPM)
+USER_CXXFLAGS  := $(NOWARN_FLAGS) $(ES_MAD_FPM)
+USER_LDFLAGS   := -L$(AROS_CONTRIB_LIB)
+
+# The game only ever reads its own data directory, so it is installed beside
+# the executable and found through PROGDIR:.
+ES_OPTIONS     := \
+        -DES_USE_VCPKG=OFF \
+        -DUNIX=1 \
+        -DES_USE_SDL3=OFF \
+        -DES_GLES=OFF \
+        -DBUILD_TESTING=OFF \
+        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+        -DCMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE=OFF \
+        -DPNG_LIBRARY=$(AROS_LIB)/libpng.a \
+        -DPNG_PNG_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DJPEG_LIBRARY=$(AROS_LIB)/libjpeg.a \
+        -DJPEG_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DZLIB_LIBRARY=$(AROS_LIB)/libz.a \
+        -DZLIB_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DGLEW_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DGLEW_USE_STATIC_LIBS=ON \
+        -DGLEW_STATIC_LIBRARY_RELEASE=$(AROS_LIB)/libglew.a \
+        -DOPENGL_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DOPENGL_gl_LIBRARY=$(AROS_LIB)/libGL.a \
+        -DOPENAL=$(AROS_LIB)/libopenal.a \
+        -DUUID_LIB=$(AROS_LIB)/libuuid.a \
+        -DLIBMAD_INCLUDE_DIR=$(AROS_INCLUDES) \
+        -DLIBMAD_LIB_RELEASE=$(AROS_LIB)/libmad.a \
+        -DLIBMAD_LIB_DEBUG=$(AROS_LIB)/libmad.a
+
+%fetch mmake=ports-game-endless-sky-fetch archive=$(ARCHBASE) \
+    destination=$(PORTSDIR)/$(PACKAGE) location=$(PORTSSOURCEDIR) \
+    suffixes="tar.gz" archive_origins=$(REPOSITORIES) \
+    patches_specs=$(ARCHBASE)-aros.diff:$(PACKAGE)-$(VERSION):-p1
+
+%build_with_cmake mmake=ports-game-endless-sky \
+    srcdir=$(ES_SRCDIR) prefix="$(ES_EXEDIR)" \
+    extraoptions="$(ES_OPTIONS)" usecppflags=no
+
+%create_patch mmake=ports-game-endless-sky-create-patch \
+    archive=$(ARCHBASE) srcdir=$(PACKAGE)-$(VERSION) \
+    suffixes="tar.gz" destination=$(PORTSDIR)/$(PACKAGE)
+
+%common

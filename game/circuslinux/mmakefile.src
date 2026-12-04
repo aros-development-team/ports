@@ -13,7 +13,13 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-circuslinux-quick : ports-game-circuslinux-fetch
 
-REPOSITORIES := ftp://ftp.tuxpaint.org/unix/x/circus-linux/src
+#
+# The upstream ftp host no longer answers on port 21, and its https
+# redirect serves a certificate for another name, so a mirror is tried
+# first. fetch.sh takes the origins in order and stops at the first hit.
+#
+REPOSITORIES := http://distcache.freebsd.org/ports-distfiles \
+ ftp://ftp.tuxpaint.org/unix/x/circus-linux/src
 ARCHBASE     := circuslinux-1.0.3
 TARGETDIR    := $(AROS_CONTRIB)/Games/Action/CircusLinux
 SDL_PREFIX   := $(AROS_DEVELOPER)

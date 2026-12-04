@@ -1,3 +1,22 @@
+diff -ruN a2ps-4.14/auxdir/config.sub a2ps-4.14.aros/auxdir/config.sub
+--- a2ps-4.14/auxdir/config.sub	2007-12-29 03:28:06.000000000 +0000
++++ a2ps-4.14.aros/auxdir/config.sub	2026-12-04 11:57:39.000000000 +0000
+@@ -276,6 +276,7 @@
+ 	| pdp10 | pdp11 | pj | pjl \
+ 	| powerpc | powerpc64 | powerpc64le | powerpcle | ppcbe \
+ 	| pyramid \
++	| riscv | riscv32 | riscv64 \
+ 	| score \
+ 	| sh | sh[1234] | sh[24]a | sh[23]e | sh[34]eb | sheb | shbe | shle | sh[1234]le | sh3ele \
+ 	| sh64 | sh64le \
+@@ -357,6 +358,7 @@
+ 	| pdp10-* | pdp11-* | pj-* | pjl-* | pn-* | power-* \
+ 	| powerpc-* | powerpc64-* | powerpc64le-* | powerpcle-* | ppcbe-* \
+ 	| pyramid-* \
++	| riscv-* | riscv32-* | riscv64-* \
+ 	| romp-* | rs6000-* \
+ 	| sh-* | sh[1234]-* | sh[24]a-* | sh[23]e-* | sh[34]eb-* | sheb-* | shbe-* \
+ 	| shle-* | sh[1234]le-* | sh3ele-* | sh64-* | sh64le-* \
 diff -ruN a2ps-4.14/lib/argmatch.c a2ps-4.14.aros/lib/argmatch.c
 --- a2ps-4.14/lib/argmatch.c	2007-12-29 01:37:53.000000000 +0000
 +++ a2ps-4.14.aros/lib/argmatch.c	2007-12-29 03:28:03.000000000 +0000

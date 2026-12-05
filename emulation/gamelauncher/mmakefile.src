@@ -1,0 +1,110 @@
+# $Id$
+#
+# GameLauncher: amiberry-lite (Amiga emulator) as C:WHDLoad. The diff
+# replaces SDL with native AROS window/GL/input/audio code and adds the
+# launcher (aros/whdload.c).
+# Edit in $(PORTSDIR)/amiberry-lite/amiberry-lite-5.9.3, then
+# make ports-emulation-gamelauncher-create-patch.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+#MM- ports-emulation : ports-emulation-gamelauncher
+
+#MM  ports-emulation-gamelauncher : \
+#MM     includes \
+#MM     linklibs \
+#MM     workbench-libs-z \
+#MM     workbench-libs-png \
+#MM     workbench-libs-gl \
+#MM     ports-libs-glew \
+#MM     libglew-includes-copy \
+#MM     contrib-sdl2 \
+#MM     development-flac \
+#MM     contrib-libiconv \
+#MM     ports-emulation-gamelauncher-fetch
+
+# One program, C:WHDLoad: the launcher (aros/whdload.c) with amiberry and the
+# WHDLoad boot files built in. It keeps its files in T:WHDLoad, saves in
+# SYS:Saves/WHDLoad.
+PACKAGE      := amiberry-lite
+VERSION      := 5.9.3
+ARCHBASE     := $(PACKAGE)-$(VERSION)
+ARCHNAME     := v$(VERSION)
+PATCH        := $(ARCHBASE)-aros.diff
+REPOSITORIES := https://github.com/BlitterStudio/amiberry-lite/archive/refs/tags
+
+TARGETDIR    := $(AROS_C)
+SRCROOT      := $(PORTSDIR)/$(PACKAGE)/$(ARCHBASE)
+
+NOWARN_FLAGS    := $(NOWARN_IMPLICIT_FALLTHROUGH) $(NOWARN_CLASS_MEMACCESS) \
+                   $(NOWARN_FORMAT_OVERFLOW) -Wno-expansion-to-defined
+USER_INCLUDES   := -I$(AROS_INCLUDES)/SDL2 -I$(AROS_CONTRIB_INCLUDES) $(NOWARN_FLAGS)
+USER_CXXFLAGS   := -static-libstdc++ -fpermissive $(USER_INCLUDES)
+USER_CFLAGS     := $(USER_INCLUDES)
+
+# Drop -Werror inherited from the AROS contrib config; amiberry is noisy.
+CONFIG_CXXFLAGS := $(subst -Werror ,,$(CONFIG_CXXFLAGS))
+
+# --- amiberry feature switches ----------------------------------------------
+# The JIT is ARM/AArch64 only; cmake adds it by CMAKE_SYSTEM_PROCESSOR.
+# Every optional host dependency that AROS lacks is disabled here.
+# SDL2: only its headers are used (types); libSDL2 is not linked, but the
+# cmake/aros-sdl2 stub still wants the library path.
+AROS_SDL2_INCLUDE_DIR := $(AROS_INCLUDES)/SDL2
+AROS_SDL2_LIBRARY     := $(AROS_DEVELOPER)/lib/libSDL2.a
+
+AMIBERRY_OPTIONS := \
+    -DCMAKE_SYSTEM_NAME=AROS \
+    -DCMAKE_INSTALL_BINDIR=. \
+    -DCMAKE_PROJECT_INCLUDE=$(SRCROOT)/cmake/aros-deps.cmake \
+    -DSDL2_DIR=$(SRCROOT)/cmake/aros-sdl2 \
+    -DAROS_SDL2_INCLUDE_DIR=$(AROS_SDL2_INCLUDE_DIR) \
+    -DAROS_SDL2_LIBRARY=$(AROS_SDL2_LIBRARY) \
+    -DFLAC_INCLUDE_DIR=$(AROS_DEVELOPER)/include \
+    -DFLAC_LIBRARY=$(AROS_DEVELOPER)/lib/libFLAC.a \
+    -DAROS_EXTRAS_LIB=$(AROS_DEVELOPER)/SDK/Extras/lib \
+    -DUSE_PCEM:BOOL=OFF \
+    -DUSE_LIBSERIALPORT:BOOL=OFF \
+    -DUSE_LIBENET:BOOL=OFF \
+    -DUSE_PORTMIDI:BOOL=OFF \
+    -DUSE_LIBMPEG2:BOOL=OFF \
+    -DUSE_MPG123:BOOL=OFF \
+    -DUSE_UAENET_PCAP:BOOL=OFF \
+    -DUSE_ZSTD:BOOL=OFF \
+    -DUSE_GPIOD:BOOL=OFF \
+    -DUSE_DBUS:BOOL=OFF \
+    -DUSE_OPENGL:BOOL=ON \
+    -DOPENGL_INCLUDE_DIR=$(AROS_DEVELOPER)/include \
+    -DOPENGL_gl_LIBRARY=$(AROS_DEVELOPER)/lib/libGL.a \
+    -DGLEW_INCLUDE_DIR=$(AROS_DEVELOPER)/include \
+    -DGLEW_LIBRARY=$(AROS_DEVELOPER)/lib/libglew.a \
+    -DUSE_IMGUI:BOOL=OFF \
+    -DWITH_LTO:BOOL=OFF \
+    -DWITH_OPTIMIZE:BOOL=OFF \
+    -DZLIB_LIBRARY=$(AROS_DEVELOPER)/lib/libz.a \
+    -DZLIB_INCLUDE_DIR=$(AROS_DEVELOPER)/include \
+    -DPNG_LIBRARY=$(AROS_DEVELOPER)/lib/libpng.a \
+    -DPNG_PNG_INCLUDE_DIR=$(AROS_DEVELOPER)/include
+
+# -nix links the *nix startup (compiler/startup/nixmain.c), which switches
+# posixc.library into unix path mode (PosixCBase->doupath = 1). Amiberry is
+# POSIX path code throughout - "/" concatenation, "..", std::filesystem,
+# realpath() - and without this AROS passes those paths to AmigaDOS verbatim,
+# where "." and ".." are ordinary filenames and realpath() cannot work at all
+# (its open(".") fails). AmigaDOS-style "Volume:dir" paths keep working, since
+# __path_u2a() passes ':' through.
+%build_with_cmake mmake=ports-emulation-gamelauncher \
+    srcdir=$(SRCROOT) prefix=$(TARGETDIR) \
+    extraldflags="-nix" \
+    extraoptions="$(AMIBERRY_OPTIONS)"
+
+%fetch mmake=ports-emulation-gamelauncher-fetch archive=$(ARCHNAME) \
+    destination=$(PORTSDIR)/$(PACKAGE) suffixes="tar.gz" \
+    location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) \
+    patches_specs=$(PATCH):$(ARCHBASE):-p1
+
+%create_patch mmake=ports-emulation-gamelauncher-create-patch \
+    archive=$(ARCHNAME) srcdir=$(ARCHBASE) suffixes="tar.gz" \
+    destination=$(PORTSDIR)/$(PACKAGE)
+
+%common

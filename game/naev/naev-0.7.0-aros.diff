@@ -13,8 +13,8 @@ diff -ruN naev-0.7.0/lib/lua/luaconf.h naev-0.7.0.aros/lib/lua/luaconf.h
  
  /*
 diff -ruN naev-0.7.0/src/music_openal.c naev-0.7.0.aros/src/music_openal.c
---- naev-0.7.0/src/music_openal.c	2017-07-15 22:51:22.000000000 +0000
-+++ naev-0.7.0.aros/src/music_openal.c	2021-01-18 05:31:13.860000000 +0000
+--- naev-0.7.0/src/music_openal.c	2017-07-15 23:51:22.000000000 +0100
++++ naev-0.7.0.aros/src/music_openal.c	2026-12-05 01:02:21.948582768 +0000
 @@ -4,6 +4,7 @@
  
  #if USE_OPENAL
@@ -22,6 +22,19 @@ diff -ruN naev-0.7.0/src/music_openal.c naev-0.7.0.aros/src/music_openal.c
 +#define NAEV_MUSICOPENAL
  
  #include "music_openal.h"
+ 
+@@ -470,7 +471,12 @@
+       }
+ 
+       /* Global thread delay. */
++#if defined(__AROS__)
++      /* (a delay of 0 returns at once, and the thread would use a whole CPU) */
++      SDL_Delay(5);
++#else /* defined(__AROS__) */
+       SDL_Delay(0);
++#endif /* defined(__AROS__) */
+ 
+    }
  
 diff -ruN naev-0.7.0/src/naev.c naev-0.7.0.aros/src/naev.c
 --- naev-0.7.0/src/naev.c	2017-07-15 22:51:22.000000000 +0000
@@ -86,6 +99,40 @@ diff -ruN naev-0.7.0/src/ndata.c naev-0.7.0.aros/src/ndata.c
     npng  = npng_open( rw );
     sur   = npng_readSurface( npng, 0, 0 );
     npng_close( npng );
+diff -ruN naev-0.7.0/src/nfile.c naev-0.7.0.aros/src/nfile.c
+--- naev-0.7.0/src/nfile.c	2017-07-15 23:51:22.000000000 +0100
++++ naev-0.7.0.aros/src/nfile.c	2026-12-05 00:08:26.816230142 +0000
+@@ -509,6 +509,22 @@
+ }
+ 
+ 
++#if defined(__AROS__)
++/*
++ * A name is appended to these directory paths with "%s/%s", and "dir//name"
++ * means "the parent of dir" in an AmigaDOS path.
++ */
++static void nfile_trimSlash( char *path )
++{
++   size_t l = strlen(path);
++   while ((l > 1) && (path[l-1] == '/') && (path[l-2] != ':'))
++      path[--l] = '\0';
++}
++#else /* defined(__AROS__) */
++#define nfile_trimSlash(path)
++#endif /* defined(__AROS__) */
++
++
+ /**
+  * @brief Lists all the visible files in a directory.
+  *
+@@ -533,6 +549,7 @@
+       vsnprintf(base, PATH_MAX, path, ap);
+       va_end(ap);
+    }
++   nfile_trimSlash(base);
+ 
+    int i;
+    DIR *d;
 diff -ruN naev-0.7.0/src/nopenal.h naev-0.7.0.aros/src/nopenal.h
 --- naev-0.7.0/src/nopenal.h	2017-07-14 02:20:30.000000000 +0000
 +++ naev-0.7.0.aros/src/nopenal.h	2021-01-18 05:32:24.500000000 +0000

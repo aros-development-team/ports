@@ -157,6 +157,28 @@ index 357b08f..8e3075c 100644
  
  if not _OPTIONS["without-tests"] then
  	setup_tests()
+diff --git a/source/graphics/FontManager.h b/source/graphics/FontManager.h
+index 12f90a7..d20e670 100644
+--- a/source/graphics/FontManager.h
++++ b/source/graphics/FontManager.h
+@@ -18,6 +18,9 @@
+ #ifndef INCLUDED_FONTMANAGER
+ #define INCLUDED_FONTMANAGER
+ 
++// (CFont has to be complete for the map of fonts below: the libstdc++ of
++// gcc 10 does not take an incomplete value type there)
++#include "graphics/Font.h"
+ #include "lib/code_annotation.h"
+ #include "ps/CStrIntern.h"
+ 
+@@ -28,7 +31,6 @@
+ #include <unordered_map>
+ 
+ class CConfigDBHook;
+-class CFont;
+ struct FT_LibraryRec_;
+ 
+ namespace Renderer::Backend { class IDeviceCommandContext; }
 diff --git a/source/lib/byte_order.h b/source/lib/byte_order.h
 index ba4fb16..176e854 100644
 --- a/source/lib/byte_order.h

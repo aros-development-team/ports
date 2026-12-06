@@ -1,10 +1,10 @@
-# Copyright 2018-2021, The AROS Development Team. All rights reserved.
-# $Id: mmakefile.src 54166 2017-03-18 00:44:34Z NicJA $
+# Copyright 2018-2026, The AROS Development Team. All rights reserved.
 
 include $(SRCDIR)/config/aros-contrib.cfg
 
-REPOSITORIES := https://sourceforge.net/projects/glew/files/glew/1.5.5
-ARCHBASE := glew-1.5.5
+REPOSITORIES := https://github.com/nigels-com/glew/releases/download/glew-2.2.0 \
+ https://sourceforge.net/projects/glew/files/glew/2.2.0
+ARCHBASE := glew-2.2.0
 PATCHSPEC := $(ARCHBASE)-aros.diff:$(ARCHBASE):-p1
 
 USER_CFLAGS := -DGLEW_STATIC

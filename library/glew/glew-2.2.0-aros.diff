@@ -1,0 +1,59 @@
+--- glew-2.2.0/src/glew.c	2026-12-06 01:00:09.371271101 +0000
++++ glew-2.2.0.aros/src/glew.c	2026-12-06 01:00:20.180213014 +0000
+@@ -51,7 +51,10 @@
+ #    undef NOGDI
+ #  endif
+ #  include <GL/wglew.h>
+-#elif !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX))
++#elif defined(__AROS__)
++#  define GLAPI extern
++#  include <GL/gla.h>
++#elif !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && !defined(__AROS__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX))
+ #  include <GL/glxew.h>
+ #endif
+ 
+@@ -168,6 +171,8 @@
+ #  define glewGetProcAddress(name) wglGetProcAddress((LPCSTR)name)
+ #elif defined(__APPLE__) && !defined(GLEW_APPLE_GLX)
+ #  define glewGetProcAddress(name) NSGLGetProcAddress(name)
++#elif defined(__AROS__)
++#  define glewGetProcAddress(name) glAGetProcAddress(name)
+ #elif defined(__sgi) || defined(__sun) || defined(__HAIKU__)
+ #  define glewGetProcAddress(name) dlGetProcAddress(name)
+ #elif defined(__ANDROID__)
+@@ -21975,7 +21980,7 @@
+   return GLEW_OK;
+ }
+ 
+-#elif !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX))
++#elif !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && !defined(__AROS__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX))
+ 
+ PFNGLXGETCURRENTDISPLAYPROC __glewXGetCurrentDisplay = NULL;
+ 
+@@ -23064,7 +23069,7 @@
+   return GLEW_OK;
+ }
+ 
+-#endif /* !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX)) */
++#endif /* !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && !defined(__AROS__) && (!defined(__APPLE__) || defined(GLEW_APPLE_GLX)) */
+ 
+ /* ------------------------------------------------------------------------ */
+ 
+@@ -23111,7 +23116,7 @@
+ #if defined(GLEW_EGL)
+   getCurrentDisplay = (PFNEGLGETCURRENTDISPLAYPROC) glewGetProcAddress("eglGetCurrentDisplay");
+   return eglewInit(getCurrentDisplay());
+-#elif defined(GLEW_OSMESA) || defined(__ANDROID__) || defined(__native_client__) || defined(__HAIKU__)
++#elif defined(GLEW_OSMESA) || defined(__ANDROID__) || defined(__native_client__) || defined(__HAIKU__) || defined(__AROS__)
+   return r;
+ #elif defined(_WIN32)
+   return wglewInit();
+@@ -30228,7 +30233,7 @@
+   return ret;
+ }
+ 
+-#elif !defined(GLEW_OSMESA) && !defined(GLEW_EGL) && !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && !defined(__APPLE__) || defined(GLEW_APPLE_GLX)
++#elif !defined(GLEW_OSMESA) && !defined(GLEW_EGL) && !defined(__ANDROID__) && !defined(__native_client__) && !defined(__HAIKU__) && !defined(__AROS__) && !defined(__APPLE__) || defined(GLEW_APPLE_GLX)
+ 
+ GLboolean glxewIsSupported (const char* name)
+ {

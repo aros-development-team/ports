@@ -1,0 +1,41 @@
+diff --git a/inc/crn_decomp.h b/inc/crn_decomp.h
+index 1abb555..9c2935c 100644
+--- a/inc/crn_decomp.h
++++ b/inc/crn_decomp.h
+@@ -25,6 +25,8 @@
+ #include <malloc_np.h> // for malloc_usable_size
+ #elif defined(__APPLE__)
+ #include <malloc/malloc.h>
++#elif defined(__AROS__)
++// (no <malloc.h>, and no way to ask for the size of a block)
+ #else
+ #include <malloc.h>
+ #endif
+@@ -1940,6 +1942,8 @@ static void* crnd_default_realloc(void* p, size_t size, size_t* pActual_size, bo
+       *pActual_size = p_new ? ::_msize(p_new) : 0;
+ #elif defined(__APPLE__)
+       *pActual_size = p_new ? ::malloc_size(p_new) : 0;
++#elif defined(__AROS__)
++      *pActual_size = p_new ? size : 0;
+ #else
+       *pActual_size = p_new ? malloc_usable_size(p_new) : 0;
+ #endif
+@@ -1972,6 +1976,8 @@ static void* crnd_default_realloc(void* p, size_t size, size_t* pActual_size, bo
+       *pActual_size = ::_msize(p_final_block);
+ #elif defined(__APPLE__)
+       *pActual_size = ::malloc_size(p_final_block);
++#elif defined(__AROS__)
++      *pActual_size = size;
+ #else
+       *pActual_size = ::malloc_usable_size(p_final_block);
+ #endif
+@@ -1987,6 +1993,9 @@ static size_t crnd_default_msize(void* p, void* pUser_data) {
+   return p ? _msize(p) : 0;
+ #elif defined(__APPLE__)
+   return p ? malloc_size(p) : 0;
++#elif defined(__AROS__)
++  (void)p;
++  return 0;
+ #else
+   return p ? malloc_usable_size(p) : 0;
+ #endif

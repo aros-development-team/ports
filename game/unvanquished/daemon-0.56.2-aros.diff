@@ -1,0 +1,1890 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index bbe9286..9cd59c6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -688,8 +688,21 @@ if (BUILD_CLIENT OR WIN32)
+         message("Developer TODO: translate architecture ${ARCH} for SDL")
+     endif()
+ 
++    if (AROS)
++        # The AROS SDK has the library but none of SDL's cmake files.
++        find_library(SDL3_LIBRARY SDL3)
++        find_path(SDL3_INCLUDE_DIR SDL3/SDL.h)
++        if (NOT SDL3_LIBRARY OR NOT SDL3_INCLUDE_DIR)
++            message(FATAL_ERROR "SDL3 not found")
++        endif()
++        add_library(SDL3::SDL3 STATIC IMPORTED)
++        set_target_properties(SDL3::SDL3 PROPERTIES
++            IMPORTED_LOCATION "${SDL3_LIBRARY}"
++            INTERFACE_INCLUDE_DIRECTORIES "${SDL3_INCLUDE_DIR}")
++    else()
+     find_package(SDL3 REQUIRED CONFIG)
+     message("Found SDL3 ${SDL3_VERSION}: ${SDL3_DIR}")
++    endif()
+ 
+     if (WIN32)
+         set(LIBS_ENGINE_BASE ${LIBS_ENGINE_BASE} SDL3::SDL3)
+diff --git a/cmake/DaemonFlags.cmake b/cmake/DaemonFlags.cmake
+index 53c733b..34744a7 100644
+--- a/cmake/DaemonFlags.cmake
++++ b/cmake/DaemonFlags.cmake
+@@ -502,7 +502,11 @@ else()
+ 		# > UNREACHABLE executed at llvm/lib/Target/X86/X86ISelLowering.cpp
+ 		# Self-built Saigo doesn't crash, maybe because assertions are disabled.
+ 		# PIC is not useful with NaCl under any circumstances, so we don't use PIC with NaCl.
+-		try_c_cxx_flag(FPIC "-fPIC")
++		# Nor with AROS, whose programs are relocated when they are loaded and
++		# whose loader knows nothing of global offset tables.
++		if (NOT CMAKE_SYSTEM_NAME MATCHES "AROS")
++			try_c_cxx_flag(FPIC "-fPIC")
++		endif()
+ 	endif()
+ 
+ 	if (USE_HARDENING)
+diff --git a/cmake/DaemonNacl.cmake b/cmake/DaemonNacl.cmake
+index a763cdd..b58bfda 100644
+--- a/cmake/DaemonNacl.cmake
++++ b/cmake/DaemonNacl.cmake
+@@ -55,6 +55,10 @@ else()
+   # Build native dll or native exe.
+   if( APPLE )
+     add_definitions( -DNACL_WINDOWS=0 -DNACL_LINUX=0 -DNACL_ANDROID=0 -DNACL_FREEBSD=0 -DNACL_OSX=1 )
++  elseif( AROS )
++    # (what Native Client's headers are told; nothing but the IPC message
++    # format is taken from them, and AROS has its own transport for that)
++    add_definitions( -DNACL_WINDOWS=0 -DNACL_LINUX=1 -DNACL_ANDROID=0 -DNACL_FREEBSD=0 -DNACL_OSX=0 )
+   elseif( LINUX )
+     add_definitions( -DNACL_WINDOWS=0 -DNACL_LINUX=1 -DNACL_ANDROID=0 -DNACL_FREEBSD=0 -DNACL_OSX=0 )
+   elseif( FREEBSD )
+diff --git a/cmake/DaemonPlatform.cmake b/cmake/DaemonPlatform.cmake
+index a951f2a..77cdbe0 100644
+--- a/cmake/DaemonPlatform.cmake
++++ b/cmake/DaemonPlatform.cmake
+@@ -33,6 +33,13 @@ if( CMAKE_SYSTEM_NAME MATCHES "Linux" )
+   set( LINUX ON )
+ elseif( CMAKE_SYSTEM_NAME MATCHES "FreeBSD" )
+   set( FREEBSD ON )
++elseif( CMAKE_SYSTEM_NAME MATCHES "AROS" )
++  set( AROS ON )
++  # No position independent code, whatever a target asks for (see DaemonFlags).
++  set( CMAKE_C_COMPILE_OPTIONS_PIC "" )
++  set( CMAKE_CXX_COMPILE_OPTIONS_PIC "" )
++  set( CMAKE_C_COMPILE_OPTIONS_PIE "" )
++  set( CMAKE_CXX_COMPILE_OPTIONS_PIE "" )
+ elseif( WIN32 )
+ elseif( APPLE )
+ elseif( NACL )
+diff --git a/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.c b/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.c
+new file mode 100644
+index 0000000..30e79cc
+--- /dev/null
++++ b/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.c
+@@ -0,0 +1,581 @@
++/*
++ * AROS implementation of the IMC primitives used by the Daemon engine.
++ * See nacl_imc_aros.h.
++ */
++#include <exec/types.h>
++#include <exec/memory.h>
++#include <exec/semaphores.h>
++#include <exec/tasks.h>
++#include <exec/lists.h>
++#include <dos/dos.h>
++#include <dos/dostags.h>
++#include <proto/exec.h>
++#include <proto/dos.h>
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "nacl_imc_aros.h"
++
++/* The part of nacl_imc_c.h that is used (that header drags in the whole of
++   Native Client's platform detection). */
++typedef int NaClHandle;
++typedef struct NaClIOVec { void *base; size_t length; } NaClIOVec;
++typedef struct NaClMessageHeader {
++    NaClIOVec  *iov;
++    uint32_t    iov_length;
++    NaClHandle *handles;
++    uint32_t    handle_count;
++    int         flags;
++} NaClMessageHeader;
++#define NACL_MESSAGE_TRUNCATED 0x1
++#define NACL_HANDLES_TRUNCATED 0x2
++#define NACL_HANDLE_COUNT_MAX 8
++
++#define MAX_OBJECTS 1024
++/* Who holds references to an object: the engine, a child, or a message
++   that is still queued. */
++#define OWNER_ENGINE 0
++#define OWNER_QUEUE  1
++#define OWNER_CHILD  2
++#define MAX_OWNERS   10
++
++enum { OBJ_SOCKET = 1, OBJ_MEMORY };
++
++struct IpcMessage {
++    struct MinNode node;
++    size_t length;
++    int handleCount;
++    NaClHandle handles[NACL_HANDLE_COUNT_MAX];
++    /* data follows */
++};
++
++struct IpcObject {
++    int type;
++    int refs[MAX_OWNERS];
++    /* socket */
++    struct MinList queue;
++    struct IpcObject *peer;
++    int peerClosed;
++    struct Task *waiter;
++    ULONG waitMask;
++    /* memory */
++    void *base;
++    size_t size;
++};
++
++struct Process_ {
++    int owner;
++    int done;
++    struct IpcObject *engineSocket;
++    ULONG engineSocketSerial;
++    struct Task *waiter;
++    ULONG waitMask;
++    char args[64];
++};
++
++struct IpcTable {
++    struct SignalSemaphore sem;
++    struct IpcObject *objects[MAX_OBJECTS];
++    ULONG serials[MAX_OBJECTS];
++    ULONG nextSerial;
++    int ownerUsed[MAX_OWNERS];
++};
++
++static struct IpcTable *table;
++static int owner = OWNER_ENGINE;
++static const char *lastError = "no error";
++
++static struct IpcTable *GetTable(void)
++{
++    if (!table) {
++        /* Only the engine gets here: a child is given its table before it
++           makes any call. */
++        Forbid();
++        if (!table) {
++            struct IpcTable *t = AllocVec(sizeof(struct IpcTable), MEMF_PUBLIC | MEMF_CLEAR);
++            if (t) {
++                InitSemaphore(&t->sem);
++                t->ownerUsed[OWNER_ENGINE] = t->ownerUsed[OWNER_QUEUE] = 1;
++                table = t;
++            }
++        }
++        Permit();
++    }
++    return table;
++}
++
++static struct IpcObject *Lookup(struct IpcTable *t, NaClHandle handle)
++{
++    unsigned index = (unsigned)handle - NACL_AROS_HANDLE_BASE;
++    if (handle < NACL_AROS_HANDLE_BASE || index >= MAX_OBJECTS)
++        return NULL;
++    return t->objects[index];
++}
++
++static NaClHandle NewObject(struct IpcTable *t, int type, int who)
++{
++    int i;
++    for (i = 0; i < MAX_OBJECTS; i++) {
++        if (!t->objects[i]) {
++            struct IpcObject *o = AllocVec(sizeof(struct IpcObject), MEMF_PUBLIC | MEMF_CLEAR);
++            if (!o)
++                break;
++            o->type = type;
++            o->refs[who] = 1;
++            NEWLIST((struct List *)&o->queue);
++            t->objects[i] = o;
++            t->serials[i] = ++t->nextSerial;
++            return i + NACL_AROS_HANDLE_BASE;
++        }
++    }
++    lastError = "out of handles or memory";
++    return -1;
++}
++
++static void Release(struct IpcTable *t, NaClHandle handle, int who);
++
++static void FreeMessage(struct IpcTable *t, struct IpcMessage *m)
++{
++    int i;
++    for (i = 0; i < m->handleCount; i++)
++        Release(t, m->handles[i], OWNER_QUEUE);
++    FreeVec(m);
++}
++
++/* Drop one of "who"'s references. Called with the table locked. */
++static void Release(struct IpcTable *t, NaClHandle handle, int who)
++{
++    struct IpcObject *o = Lookup(t, handle);
++    int i, total = 0;
++
++    if (!o || o->refs[who] <= 0)
++        return;
++    o->refs[who]--;
++    for (i = 0; i < MAX_OWNERS; i++)
++        total += o->refs[i];
++    if (total)
++        return;
++
++    t->objects[handle - NACL_AROS_HANDLE_BASE] = NULL;
++    if (o->type == OBJ_SOCKET) {
++        struct IpcMessage *m;
++        if (o->peer) {
++            o->peer->peer = NULL;
++            o->peer->peerClosed = 1;
++            if (o->peer->waiter)
++                Signal(o->peer->waiter, o->peer->waitMask);
++        }
++        while ((m = (struct IpcMessage *)REMHEAD((struct List *)&o->queue)))
++            FreeMessage(t, m);
++    } else {
++        FreeVec(o->base);
++    }
++    FreeVec(o);
++}
++
++int NaClGetLastErrorString(char *buffer, size_t length)
++{
++    strncpy(buffer, lastError, length);
++    if (length)
++        buffer[length - 1] = 0;
++    return 0;
++}
++
++int NaClSocketPair(NaClHandle pair[2])
++{
++    struct IpcTable *t = GetTable();
++    int rc = -1;
++
++    if (!t) {
++        lastError = "no handle table";
++        return -1;
++    }
++    ObtainSemaphore(&t->sem);
++    pair[0] = NewObject(t, OBJ_SOCKET, owner);
++    pair[1] = pair[0] != -1 ? NewObject(t, OBJ_SOCKET, owner) : -1;
++    if (pair[1] != -1) {
++        struct IpcObject *a = Lookup(t, pair[0]), *b = Lookup(t, pair[1]);
++        a->peer = b;
++        b->peer = a;
++        rc = 0;
++    } else if (pair[0] != -1) {
++        Release(t, pair[0], owner);
++    }
++    ReleaseSemaphore(&t->sem);
++    return rc;
++}
++
++int NaClClose(NaClHandle handle)
++{
++    struct IpcTable *t;
++
++    if (handle < 0)
++        return -1;
++    if (handle < NACL_AROS_HANDLE_BASE)
++        return close(handle);
++    if (!(t = GetTable()))
++        return -1;
++    ObtainSemaphore(&t->sem);
++    Release(t, handle, owner);
++    ReleaseSemaphore(&t->sem);
++    return 0;
++}
++
++NaClHandle NaClCreateMemoryObject(size_t length, int executable)
++{
++    struct IpcTable *t = GetTable();
++    NaClHandle handle;
++    void *base;
++
++    (void)executable;
++    if (!t) {
++        lastError = "no handle table";
++        return -1;
++    }
++    if (!(base = AllocVec(length, MEMF_PUBLIC | MEMF_CLEAR))) {
++        lastError = "out of memory";
++        return -1;
++    }
++    ObtainSemaphore(&t->sem);
++    handle = NewObject(t, OBJ_MEMORY, owner);
++    if (handle != -1) {
++        struct IpcObject *o = Lookup(t, handle);
++        o->base = base;
++        o->size = length;
++    }
++    ReleaseSemaphore(&t->sem);
++    if (handle == -1)
++        FreeVec(base);
++    return handle;
++}
++
++void *NaClArosMap(int handle)
++{
++    struct IpcTable *t = GetTable();
++    struct IpcObject *o;
++    void *base = NULL;
++
++    if (!t)
++        return NULL;
++    ObtainSemaphore(&t->sem);
++    o = Lookup(t, handle);
++    if (o && o->type == OBJ_MEMORY)
++        base = o->base;
++    ReleaseSemaphore(&t->sem);
++    return base;
++}
++
++int NaClSendDatagram(NaClHandle socket, const NaClMessageHeader *message, int flags)
++{
++    struct IpcTable *t = GetTable();
++    struct IpcObject *o;
++    struct IpcMessage *m;
++    size_t length = 0;
++    uint32_t i;
++    char *p;
++
++    (void)flags;
++    if (!t || message->handle_count > NACL_HANDLE_COUNT_MAX) {
++        lastError = "invalid message";
++        return -1;
++    }
++    for (i = 0; i < message->iov_length; i++)
++        length += message->iov[i].length;
++    if (!(m = AllocVec(sizeof(struct IpcMessage) + length, MEMF_PUBLIC))) {
++        lastError = "out of memory";
++        return -1;
++    }
++    m->length = length;
++    m->handleCount = message->handle_count;
++    p = (char *)(m + 1);
++    for (i = 0; i < message->iov_length; i++) {
++        memcpy(p, message->iov[i].base, message->iov[i].length);
++        p += message->iov[i].length;
++    }
++
++    ObtainSemaphore(&t->sem);
++    o = Lookup(t, socket);
++    if (!o || o->type != OBJ_SOCKET || !o->peer) {
++        ReleaseSemaphore(&t->sem);
++        FreeVec(m);
++        lastError = "socket closed by remote end";
++        return -1;
++    }
++    /* A handle in transit belongs to the queue: the sender still has to
++       close its own reference, as it would after a sendmsg(). */
++    for (i = 0; i < message->handle_count; i++) {
++        struct IpcObject *h = Lookup(t, message->handles[i]);
++        m->handles[i] = message->handles[i];
++        if (h)
++            h->refs[OWNER_QUEUE]++;
++    }
++    ADDTAIL((struct List *)&o->peer->queue, (struct Node *)m);
++    if (o->peer->waiter)
++        Signal(o->peer->waiter, o->peer->waitMask);
++    ReleaseSemaphore(&t->sem);
++    return (int)length;
++}
++
++int NaClReceiveDatagram(NaClHandle socket, NaClMessageHeader *message, int flags)
++{
++    struct IpcTable *t = GetTable();
++    struct IpcObject *o;
++    struct IpcMessage *m = NULL;
++    BYTE sigBit = -1;
++    size_t left, done = 0;
++    uint32_t i;
++    char *p;
++
++    (void)flags;
++    if (!t) {
++        lastError = "no handle table";
++        return -1;
++    }
++    message->flags = 0;
++
++    for (;;) {
++        ObtainSemaphore(&t->sem);
++        o = Lookup(t, socket);
++        if (!o || o->type != OBJ_SOCKET) {
++            ReleaseSemaphore(&t->sem);
++            if (sigBit != -1)
++                FreeSignal(sigBit);
++            lastError = "not a socket";
++            return -1;
++        }
++        m = (struct IpcMessage *)REMHEAD((struct List *)&o->queue);
++        if (m || o->peerClosed) {
++            o->waiter = NULL;
++            break;
++        }
++        if (sigBit == -1 && (sigBit = AllocSignal(-1)) == -1) {
++            ReleaseSemaphore(&t->sem);
++            lastError = "out of signals";
++            return -1;
++        }
++        /* Nothing can be missed: the signal is cleared and the waiter set
++           while the table is still locked. */
++        SetSignal(0, 1UL << sigBit);
++        o->waiter = FindTask(NULL);
++        o->waitMask = 1UL << sigBit;
++        ReleaseSemaphore(&t->sem);
++        Wait(1UL << sigBit);
++    }
++
++    if (!m) {
++        /* The other end has gone: reads as end of file. */
++        ReleaseSemaphore(&t->sem);
++        if (sigBit != -1)
++            FreeSignal(sigBit);
++        message->handle_count = 0;
++        return 0;
++    }
++
++    /* The receiver takes over the references of the handles it has room
++       for; the others are dropped. */
++    for (i = 0; i < (uint32_t)m->handleCount; i++) {
++        struct IpcObject *h = Lookup(t, m->handles[i]);
++        if (i < message->handle_count) {
++            message->handles[i] = m->handles[i];
++            if (h && h->refs[OWNER_QUEUE] > 0) {
++                h->refs[OWNER_QUEUE]--;
++                h->refs[owner]++;
++            }
++        } else {
++            Release(t, m->handles[i], OWNER_QUEUE);
++            message->flags |= NACL_HANDLES_TRUNCATED;
++        }
++    }
++    if ((uint32_t)m->handleCount < message->handle_count)
++        message->handle_count = m->handleCount;
++    ReleaseSemaphore(&t->sem);
++    if (sigBit != -1)
++        FreeSignal(sigBit);
++
++    p = (char *)(m + 1);
++    left = m->length;
++    for (i = 0; i < message->iov_length && left; i++) {
++        size_t n = message->iov[i].length < left ? message->iov[i].length : left;
++        memcpy(message->iov[i].base, p, n);
++        p += n;
++        left -= n;
++        done += n;
++    }
++    if (left)
++        message->flags |= NACL_MESSAGE_TRUNCATED;
++    FreeVec(m);
++    return (int)done;
++}
++
++/* Runs in the child's context when it ends, whichever way it ends. */
++static AROS_UFH3(LONG, ChildExit,
++    AROS_UFHA(LONG, returnCode, D0),
++    AROS_UFHA(IPTR, data, D1),
++    AROS_UFHA(struct ExecBase *, sysBase, A6))
++{
++    AROS_USERFUNC_INIT
++
++    struct Process_ *proc = (struct Process_ *)data;
++    struct IpcTable *t = table;
++    int i;
++
++    (void)sysBase;
++    ObtainSemaphore(&t->sem);
++    /* Whatever the child still held goes with it... */
++    for (i = 0; i < MAX_OBJECTS; i++) {
++        struct IpcObject *o = t->objects[i];
++        while (o && o == t->objects[i] && o->refs[proc->owner] > 0)
++            Release(t, i + NACL_AROS_HANDLE_BASE, proc->owner);
++    }
++    /* ...and the engine must not wait for an answer any longer. */
++    for (i = 0; i < MAX_OBJECTS; i++) {
++        struct IpcObject *o = t->objects[i];
++        if (o && o == proc->engineSocket && t->serials[i] == proc->engineSocketSerial) {
++            o->peerClosed = 1;
++            if (o->waiter)
++                Signal(o->waiter, o->waitMask);
++        }
++    }
++    t->ownerUsed[proc->owner] = 0;
++    proc->done = 1;
++    if (proc->waiter)
++        Signal(proc->waiter, proc->waitMask);
++    ReleaseSemaphore(&t->sem);
++    return returnCode;
++
++    AROS_USERFUNC_EXIT
++}
++
++void *NaClArosSpawn(const char *path, const char *name, int rootSocket, int engineSocket)
++{
++    struct IpcTable *t = GetTable();
++    struct Process_ *proc;
++    struct IpcObject *o;
++    BPTR seg, in, out;
++    int i, who = -1;
++
++    if (!t) {
++        lastError = "no handle table";
++        return NULL;
++    }
++    if (!(proc = AllocVec(sizeof(struct Process_), MEMF_PUBLIC | MEMF_CLEAR))) {
++        lastError = "out of memory";
++        return NULL;
++    }
++
++    ObtainSemaphore(&t->sem);
++    for (i = OWNER_CHILD; i < MAX_OWNERS; i++) {
++        if (!t->ownerUsed[i]) {
++            t->ownerUsed[i] = 1;
++            who = i;
++            break;
++        }
++    }
++    o = Lookup(t, engineSocket);
++    if (who != -1 && o) {
++        proc->owner = who;
++        proc->engineSocket = o;
++        proc->engineSocketSerial = t->serials[engineSocket - NACL_AROS_HANDLE_BASE];
++        /* The child's end of the pair is the child's from now on. */
++        if ((o = Lookup(t, rootSocket)) && o->refs[owner] > 0) {
++            o->refs[owner]--;
++            o->refs[who]++;
++        }
++    }
++    ReleaseSemaphore(&t->sem);
++    if (who == -1 || !proc->engineSocket) {
++        lastError = "too many game logic processes";
++        goto fail;
++    }
++
++    snprintf(proc->args, sizeof(proc->args), "%lx %d %d\n", (unsigned long)t, who, rootSocket);
++
++    if (!(seg = LoadSeg(path))) {
++        lastError = "the program can not be loaded";
++        goto fail;
++    }
++    in = Open("NIL:", MODE_OLDFILE);
++    out = Open("NIL:", MODE_NEWFILE);
++    if (!CreateNewProcTags(
++            NP_Seglist, (IPTR)seg,
++            NP_FreeSeglist, TRUE,
++            NP_Name, (IPTR)name,
++            NP_CommandName, (IPTR)path,
++            NP_Arguments, (IPTR)proc->args,
++            NP_Cli, TRUE,
++            NP_StackSize, 4 * 1024 * 1024,
++            NP_Input, (IPTR)in,
++            NP_Output, (IPTR)out,
++            NP_ExitCode, (IPTR)ChildExit,
++            NP_ExitData, (IPTR)proc,
++            TAG_DONE)) {
++        if (in) Close(in);
++        if (out) Close(out);
++        UnLoadSeg(seg);
++        lastError = "the process can not be created";
++        goto fail;
++    }
++    return proc;
++
++fail:
++    ObtainSemaphore(&t->sem);
++    if (who != -1) {
++        /* (the caller still closes the child's socket) */
++        if ((o = Lookup(t, rootSocket)) && o->refs[who] > 0) {
++            o->refs[who]--;
++            o->refs[owner]++;
++        }
++        t->ownerUsed[who] = 0;
++    }
++    ReleaseSemaphore(&t->sem);
++    FreeVec(proc);
++    return NULL;
++}
++
++int NaClArosReap(void *process, unsigned ms)
++{
++    struct Process_ *proc = process;
++    struct IpcTable *t = table;
++    int done;
++
++    if (!proc)
++        return 1;
++    /* A process can not be removed from outside on AROS, so all there is
++       to do is to give it time to leave. */
++    for (;;) {
++        ObtainSemaphore(&t->sem);
++        done = proc->done;
++        ReleaseSemaphore(&t->sem);
++        if (done || !ms)
++            break;
++        Delay(1);
++        ms = ms > 20 ? ms - 20 : 0;
++    }
++    /* (a process that is still there keeps its record: its exit code is
++       going to write to it) */
++    if (done)
++        FreeVec(proc);
++    return done;
++}
++
++int NaClArosAttach(const char *tableArg, const char *ownerArg, const char *socketArg)
++{
++    char *end;
++    unsigned long t = strtoul(tableArg, &end, 16);
++    long who, socket;
++
++    if (!t || *end)
++        return -1;
++    who = strtol(ownerArg, &end, 10);
++    if (*end || who < OWNER_CHILD || who >= MAX_OWNERS)
++        return -1;
++    socket = strtol(socketArg, &end, 10);
++    if (*end)
++        return -1;
++    table = (struct IpcTable *)t;
++    owner = who;
++    return (int)socket;
++}
+diff --git a/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h b/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h
+new file mode 100644
+index 0000000..0464bf1
+--- /dev/null
++++ b/libs/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h
+@@ -0,0 +1,48 @@
++/*
++ * AROS implementation of the IMC primitives used by the Daemon engine.
++ *
++ * AROS has neither Unix domain sockets nor mappable shared memory, but all
++ * its processes live in one address space. A "socket" is therefore a message
++ * queue and a "memory object" a plain block of memory; both are kept in one
++ * table that the engine allocates and hands to the game logic processes it
++ * starts. Handles are indices into that table (offset so that they can not
++ * be mistaken for file descriptors) and mean the same in every process.
++ */
++#ifndef NACL_IMC_AROS_H_
++#define NACL_IMC_AROS_H_
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* First handle value; anything below is taken to be a file descriptor. */
++#define NACL_AROS_HANDLE_BASE 0x40000000
++
++int NaClGetLastErrorString(char *buffer, size_t length);
++
++/* Base address of a memory object (NULL if the handle is not one). */
++void *NaClArosMap(int handle);
++
++/*
++ * Start "path" as a new process that shares this process's handle table.
++ * rootSocket is the handle the child talks to the engine with: it is given
++ * to the child on its command line, and the engine's end of that pair
++ * (engineSocket) reads as closed once the child has gone.
++ * Returns an opaque process reference, or NULL (see NaClGetLastErrorString).
++ */
++void *NaClArosSpawn(const char *path, const char *name, int rootSocket, int engineSocket);
++/* Wait up to "ms" milliseconds for the process to end, then forget about it.
++   Returns 1 if it had ended. */
++int NaClArosReap(void *process, unsigned ms);
++
++/* Child side: adopt the table named on the command line; returns the root
++   socket handle or -1. */
++int NaClArosAttach(const char *tableArg, const char *ownerArg, const char *socketArg);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/src.cmake b/src.cmake
+index 2265b4f..8dade73 100644
+--- a/src.cmake
++++ b/src.cmake
+@@ -63,6 +63,13 @@ set(COMMONLIST
+     ${ENGINE_DIR}/qcommon/q_unicode.h
+     ${ENGINE_DIR}/qcommon/unicode_data.h
+ )
++if (CMAKE_SYSTEM_NAME MATCHES "AROS")
++    set(COMMONLIST ${COMMONLIST}
++        ${COMMON_DIR}/ArosSupport.c
++        ${COMMON_DIR}/ArosSupport.h
++    )
++endif()
++
+ if (DAEMON_PARENT_SCOPE_DIR)
+     set(COMMONLIST ${COMMONLIST} PARENT_SCOPE)
+ endif()
+diff --git a/src/common/ArosSupport.c b/src/common/ArosSupport.c
+new file mode 100644
+index 0000000..3f488c2
+--- /dev/null
++++ b/src/common/ArosSupport.c
+@@ -0,0 +1,117 @@
++/*
++===========================================================================
++Daemon BSD Source Code
++Copyright (c) 2026, Daemon Developers
++All rights reserved.
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++    * Redistributions of source code must retain the above copyright
++      notice, this list of conditions and the following disclaimer.
++    * Redistributions in binary form must reproduce the above copyright
++      notice, this list of conditions and the following disclaimer in the
++      documentation and/or other materials provided with the distribution.
++    * Neither the name of the Daemon developers nor the
++      names of its contributors may be used to endorse or promote products
++      derived from this software without specific prior written permission.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL DAEMON DEVELOPERS BE LIABLE FOR ANY
++DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++===========================================================================
++*/
++
++#include <proto/exec.h>
++#include <proto/dos.h>
++#include <dos/dosextens.h>
++
++#include <string.h>
++
++#include "ArosSupport.h"
++
++/* Stack the main thread asks for: the shell's default is far too small for
++   the engine and for the game logic. */
++unsigned long __stack = 4 * 1024 * 1024;
++
++/* The engine's own networking (net_aros.h) and libcurl each keep their own
++   bsdsocket.library base. This one is for code that is linked in but never
++   runs: the socket BIOs of OpenSSL (libcurl does the socket I/O itself). */
++struct Library* SocketBase = NULL;
++
++/* The engine and the libraries it uses look for files in Unix places
++   ("/etc/ssl/...", "/usr/share/..."). Such a path names a volume that does
++   not exist here, and DOS would answer every one of them with a "Please
++   insert volume ..." requester that blocks the program. They are turned off
++   for this process (threads inherit the setting) while it runs; started
++   from a shell the process is the shell's own, so the previous setting is
++   put back at exit. */
++static APTR oldWindowPtr;
++static int windowPtrSaved;
++
++__attribute__((constructor)) static void DisableVolumeRequesters(void)
++{
++	struct Process* me = (struct Process*)FindTask(NULL);
++	oldWindowPtr = me->pr_WindowPtr;
++	windowPtrSaved = 1;
++	me->pr_WindowPtr = (APTR)-1;
++}
++
++__attribute__((destructor)) static void RestoreVolumeRequesters(void)
++{
++	if (windowPtrSaved)
++		((struct Process*)FindTask(NULL))->pr_WindowPtr = oldWindowPtr;
++}
++
++int Daemon_ArosProgramDir(char* buffer, size_t size)
++{
++	char* colon;
++	size_t len;
++
++	if (size < 3)
++		return 0;
++	/* "Volume:dir" => "/Volume/dir" */
++	buffer[0] = '/';
++	if (!NameFromLock(GetProgramDir(), (STRPTR)buffer + 1, size - 1))
++		return 0;
++	colon = strchr(buffer, ':');
++	if (colon) {
++		if (colon[1])
++			*colon = '/';
++		else
++			*colon = '\0';
++	}
++	len = strlen(buffer);
++	if (len > 1 && buffer[len - 1] == '/')
++		buffer[len - 1] = '\0';
++	return 1;
++}
++
++int Daemon_ArosNativePath(const char* path, char* buffer, size_t size)
++{
++	const char* slash;
++	size_t volume;
++
++	if (path[0] != '/') {
++		/* relative: the same in both forms */
++		if (strlen(path) >= size)
++			return 0;
++		strcpy(buffer, path);
++		return 1;
++	}
++	path++;
++	slash = strchr(path, '/');
++	volume = slash ? (size_t)(slash - path) : strlen(path);
++	if (strlen(path) + 2 > size)
++		return 0;
++	memcpy(buffer, path, volume);
++	buffer[volume] = ':';
++	strcpy(buffer + volume + 1, slash ? slash + 1 : "");
++	return 1;
++}
+diff --git a/src/common/ArosSupport.h b/src/common/ArosSupport.h
+new file mode 100644
+index 0000000..ceb0cc4
+--- /dev/null
++++ b/src/common/ArosSupport.h
+@@ -0,0 +1,60 @@
++/*
++===========================================================================
++Daemon BSD Source Code
++Copyright (c) 2026, Daemon Developers
++All rights reserved.
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++    * Redistributions of source code must retain the above copyright
++      notice, this list of conditions and the following disclaimer.
++    * Redistributions in binary form must reproduce the above copyright
++      notice, this list of conditions and the following disclaimer in the
++      documentation and/or other materials provided with the distribution.
++    * Neither the name of the Daemon developers nor the
++      names of its contributors may be used to endorse or promote products
++      derived from this software without specific prior written permission.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL DAEMON DEVELOPERS BE LIABLE FOR ANY
++DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++===========================================================================
++*/
++
++#ifndef COMMON_AROS_SUPPORT_H_
++#define COMMON_AROS_SUPPORT_H_
++
++// What the engine needs from AROS itself. It is kept in a C file of its
++// own because the AROS system headers define many short names (Open, Close,
++// Read, Debug, ...) that the engine uses for other things.
++//
++// The programs are linked with -nix: the C library takes paths in their
++// Unix form ("/Volume/dir/file" for "Volume:dir/file"), which is the form
++// the engine's file system code works with throughout.
++
++#include <stddef.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// The directory the program was loaded from, as a Unix style path.
++// Returns 0 if it can not be had.
++int Daemon_ArosProgramDir(char* buffer, size_t size);
++
++// "/Volume/dir/file" to "Volume:dir/file", for the AROS functions that
++// take a path themselves. Returns 0 if the result does not fit.
++int Daemon_ArosNativePath(const char* path, char* buffer, size_t size);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // COMMON_AROS_SUPPORT_H_
+diff --git a/src/common/Endian.h b/src/common/Endian.h
+index c8276f7..67ed00f 100644
+--- a/src/common/Endian.h
++++ b/src/common/Endian.h
+@@ -71,6 +71,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ # endif
+ # define Q3_BYTE_ORDER _BYTE_ORDER
+ 
++#elif defined( __AROS__ ) && defined( __BYTE_ORDER__ )
++// AROS runs on many kinds of CPU: ask the compiler rather than list them.
++# if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
++#  define Q3_BIG_ENDIAN
++#  define Q3_BYTE_ORDER 4321
++# else
++#  define Q3_LITTLE_ENDIAN
++#  define Q3_BYTE_ORDER 1234
++# endif
++
+ #elif defined( __ANDROID__ )
+ // Android specific code, see: https://svn.boost.org/trac/boost/ticket/7528
+ // Here we can use machine/_types.h, see:
+diff --git a/src/common/FileSystem.cpp b/src/common/FileSystem.cpp
+index abed38d..82be90c 100644
+--- a/src/common/FileSystem.cpp
++++ b/src/common/FileSystem.cpp
+@@ -65,6 +65,9 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #ifdef __APPLE__
+ #include <mach-o/dyld.h>
+ #endif
++#ifdef __AROS__
++#include "ArosSupport.h"
++#endif
+ 
+ Log::Logger fsLogs(VM_STRING_PREFIX "fs", "[FS]", Log::Level::NOTICE);
+ 
+@@ -103,8 +106,13 @@ template<> struct SerializeTraits<FS::LoadedPakInfo> {
+ 		stream.Write<Util::optional<uint32_t>>(value.realChecksum);
+ 		stream.Write<uint64_t>(std::chrono::system_clock::to_time_t(value.timestamp));
+ 		stream.Write<bool>(value.fd != -1);
++#ifdef __AROS__
++		// A file descriptor means nothing to another AROS process: the
++		// receiver opens the pak again, by its path.
++#else
+ 		if (value.fd != -1)
+ 			stream.Write<IPC::FileHandle>(IPC::FileHandle(value.fd, IPC::FileOpenMode::MODE_READ));
++#endif
+ 		stream.Write<std::string>(value.pathPrefix);
+ 	}
+ 	static FS::LoadedPakInfo Read(Reader& stream)
+@@ -118,7 +126,11 @@ template<> struct SerializeTraits<FS::LoadedPakInfo> {
+ 		value.realChecksum = stream.Read<Util::optional<uint32_t>>();
+ 		value.timestamp = std::chrono::system_clock::from_time_t(stream.Read<uint64_t>());
+ 		if (stream.Read<bool>())
++#ifdef __AROS__
++			value.fd = open(value.path.c_str(), O_RDONLY);
++#else
+ 			value.fd = stream.Read<IPC::FileHandle>().GetHandle();
++#endif
+ 		else
+ 			value.fd = -1;
+ 		value.pathPrefix = stream.Read<std::string>();
+@@ -2344,6 +2356,11 @@ std::string DefaultLibPath()
+ 	*p = '\0';
+ 
+ 	return out.get();
++#elif defined(__AROS__)
++	char buffer[1024];
++	if (!Daemon_ArosProgramDir(buffer, sizeof(buffer)))
++		return "";
++	return buffer;
+ #endif
+ }
+ 
+@@ -2360,6 +2377,13 @@ std::string DefaultHomePath()
+ 	if (home && home[0]) {
+ 		return Path::Build(Path::Build(Path::Build(home, "Library"), "Application Support"), PRODUCT_NAME);
+ 	}
++#elif defined(__AROS__)
++	// There are no per-user directories: the settings, and what the game
++	// downloads, are kept in a drawer next to the program.
++	std::string libPath = DefaultLibPath();
++	if (!libPath.empty()) {
++		return Path::Build(libPath, "home");
++	}
+ #else
+ 	const char* xdgDataHome_ = getenv("XDG_DATA_HOME");
+ 	if (xdgDataHome_ && xdgDataHome_[0]) {
+@@ -2382,7 +2406,11 @@ std::string DefaultTempPath()
+ {
+ 	const char* tmpDir = getenv("TMPDIR");
+ 	if (!tmpDir || !tmpDir[0]) {
++#ifdef __AROS__
++		tmpDir = "/T"; // the T: assign
++#else
+ 		tmpDir = "/tmp";
++#endif
+ 	}
+ 	return tmpDir;
+ }
+diff --git a/src/common/IPC/Primitives.cpp b/src/common/IPC/Primitives.cpp
+index 14bdd8c..f9996f1 100644
+--- a/src/common/IPC/Primitives.cpp
++++ b/src/common/IPC/Primitives.cpp
+@@ -35,6 +35,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <windows.h>
+ #include <io.h>
+ #include <fcntl.h>
++#elif defined(__AROS__)
++// No sockets or shared memory between processes here: see nacl_imc_aros.h
++#include <unistd.h>
++#include <sys/stat.h>
++#include "nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h"
+ #else
+ #include <unistd.h>
+ #include <sys/mman.h>
+@@ -477,8 +482,9 @@ Util::Reader Socket::RecvMsg() const
+ 
+ void Socket::SetRecvTimeout(std::chrono::nanoseconds timeout)
+ {
+-#if defined(_WIN32) || defined(__native_client__)
+-	// Not supported on Windows or NaCl
++#if defined(_WIN32) || defined(__native_client__) || defined(__AROS__)
++	// Not supported on Windows or NaCl. On AROS a read ends when the
++	// process at the other end does.
+ 	Q_UNUSED(timeout);
+ #else
+ 	struct timeval tv;
+@@ -511,6 +517,11 @@ static void* MapSharedMemory(Sys::OSHandle handle, size_t size)
+ 	if (base == nullptr)
+ 		Sys::Drop("IPC: Failed to map shared memory object of size %zu: %s", size, Sys::Win32StrError(GetLastError()));
+ 	return base;
++#elif defined(__AROS__)
++	void* base = NaClArosMap(handle);
++	if (base == nullptr)
++		Sys::Drop("IPC: Failed to map shared memory object of size %zu", size);
++	return base;
+ #else
+ 	void* base = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, handle, 0);
+ 	if (base == MAP_FAILED)
+@@ -524,6 +535,8 @@ void SharedMemory::Close()
+ 	if (Sys::IsValidHandle(handle)) {
+ #ifdef _WIN32
+ 		UnmapViewOfFile(base);
++#elif defined(__AROS__)
++		// The memory goes with its last handle.
+ #else
+ 		munmap(base, size);
+ #endif
+diff --git a/src/common/Platform.h b/src/common/Platform.h
+index 1dba232..36c4741 100644
+--- a/src/common/Platform.h
++++ b/src/common/Platform.h
+@@ -42,6 +42,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #define PLATFORM_STRING "FreeBSD"
+ #elif defined(__native_client__)
+ #define PLATFORM_STRING "NaCl"
++#elif defined(__AROS__)
++#define PLATFORM_STRING "AROS"
+ #else
+ #error "Platform not supported"
+ #endif
+diff --git a/src/common/System.cpp b/src/common/System.cpp
+index 9a979b4..7ff2490 100644
+--- a/src/common/System.cpp
++++ b/src/common/System.cpp
+@@ -41,7 +41,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #ifdef __native_client__
+ #include <nacl/native_client/src/include/nacl/nacl_minidump.h>
+ #include <nacl/nacl_random.h>
+-#else
++#elif !defined(__AROS__)
+ #include <dlfcn.h>
+ #endif
+ #endif
+@@ -59,7 +59,12 @@ namespace Sys {
+ // TODO: also use in VMs when cvars can be observed from multiple modules
+ // This option can be turned on when debugging memory management
+ #ifdef BUILD_ENGINE
+-#ifdef USING_SANITIZER
++#if defined(USING_SANITIZER)
++constexpr bool defaultPedanticShutdown = true;
++#elif defined(__AROS__)
++// The sound and graphics libraries are shared libraries with threads of their
++// own here: a process that leaves without closing them down waits for those
++// threads for ever when the libraries are closed for it.
+ constexpr bool defaultPedanticShutdown = true;
+ #else
+ constexpr bool defaultPedanticShutdown = false;
+@@ -367,7 +372,12 @@ NORETURN static void CrashHandler(int sig)
+ {
+ 	// TODO: backtrace
+ 
++#ifdef __AROS__
++	// (no strsignal())
++	Sys::Error("Crashed with signal %d", sig);
++#else
+ 	Sys::Error("Crashed with signal %d: %s", sig, strsignal(sig));
++#endif
+ }
+ void SetupCrashHandler()
+ {
+@@ -388,6 +398,8 @@ void DynamicLib::Close()
+ 
+ #ifdef _WIN32
+ 	FreeLibrary(static_cast<HMODULE>(handle));
++#elif defined(__AROS__)
++	// (never opened: see Open)
+ #else
+ 	dlclose(handle);
+ #endif
+@@ -400,6 +412,11 @@ DynamicLib DynamicLib::Open(Str::StringRef filename, std::string& errorString)
+ 	void* handle = LoadLibraryW(Str::UTF8To16(filename).c_str());
+ 	if (!handle)
+ 		errorString = Win32StrError(GetLastError());
++#elif defined(__AROS__)
++	// AROS has no shared objects.
++	Q_UNUSED(filename);
++	void* handle = nullptr;
++	errorString = "shared objects are not supported on AROS";
+ #else
+ 	// Handle relative paths correctly
+ 	const char* dlopenFilename = filename.c_str();
+@@ -426,6 +443,10 @@ intptr_t DynamicLib::InternalLoadSym(Str::StringRef sym, std::string& errorStrin
+ 	if (!p)
+ 		errorString = Win32StrError(GetLastError());
+ 	return p;
++#elif defined(__AROS__)
++	Q_UNUSED(sym);
++	errorString = "shared objects are not supported on AROS";
++	return 0;
+ #else
+ 	intptr_t p = reinterpret_cast<intptr_t>(dlsym(handle, sym.c_str()));
+ 	if (!p)
+@@ -450,6 +471,12 @@ void OSExit(int exitCode) {
+ 		volatile auto p = (volatile char*)1;
+ 		*p = 123;
+ 		ASSERT_UNREACHABLE();
++#elif defined(__AROS__)
++		// The C library's own call: POSIX _exit() goes through the C library
++		// state that posixc.library keeps for the task, which is not always
++		// the one the program was started with (seen with the Vulkan based
++		// GL drivers loaded: "exit without proper initialization").
++		_Exit(exitCode);
+ #else
+ 		_exit(exitCode);
+ #endif
+diff --git a/src/engine/audio/ALObjects.cpp b/src/engine/audio/ALObjects.cpp
+index bf9d815..a43649f 100644
+--- a/src/engine/audio/ALObjects.cpp
++++ b/src/engine/audio/ALObjects.cpp
+@@ -36,6 +36,22 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <efx.h>
+ #include <efx-presets.h>
+ 
++#ifdef __AROS__
++// The OpenAL of the AROS SDK may be one without the effects extension. These
++// take the place of its functions then: no effect is ever created, and the
++// sounds play dry. (Weak, so that a library that has the functions wins.)
++extern "C" {
++__attribute__((weak)) AL_API void AL_APIENTRY alGenEffects(ALsizei n, ALuint* effects) { while (n-- > 0) effects[n] = 0; }
++__attribute__((weak)) AL_API void AL_APIENTRY alDeleteEffects(ALsizei, const ALuint*) {}
++__attribute__((weak)) AL_API void AL_APIENTRY alEffecti(ALuint, ALenum, ALint) {}
++__attribute__((weak)) AL_API void AL_APIENTRY alEffectf(ALuint, ALenum, ALfloat) {}
++__attribute__((weak)) AL_API void AL_APIENTRY alGenAuxiliaryEffectSlots(ALsizei n, ALuint* slots) { while (n-- > 0) slots[n] = 0; }
++__attribute__((weak)) AL_API void AL_APIENTRY alDeleteAuxiliaryEffectSlots(ALsizei, const ALuint*) {}
++__attribute__((weak)) AL_API void AL_APIENTRY alAuxiliaryEffectSloti(ALuint, ALenum, ALint) {}
++__attribute__((weak)) AL_API void AL_APIENTRY alAuxiliaryEffectSlotf(ALuint, ALenum, ALfloat) {}
++}
++#endif
++
+ namespace Audio {
+ namespace AL {
+ 
+diff --git a/src/engine/framework/CommonVMServices.cpp b/src/engine/framework/CommonVMServices.cpp
+index 0bfbf51..7f2ede5 100644
+--- a/src/engine/framework/CommonVMServices.cpp
++++ b/src/engine/framework/CommonVMServices.cpp
+@@ -67,6 +67,14 @@ namespace VM {
+ #ifdef _WIN32
+                     localtime_s(&localDate, &epochTime);
+                     time_t localEpochTime = _mkgmtime(&localDate);
++#elif defined(__AROS__)
++                    // (no timegm(): take the difference from mktime(), which
++                    // reads the same broken-down UTC time as local time)
++                    struct tm utcDate;
++                    localtime_r(&epochTime, &localDate);
++                    gmtime_r(&epochTime, &utcDate);
++                    utcDate.tm_isdst = localDate.tm_isdst;
++                    time_t localEpochTime = epochTime + (epochTime - mktime(&utcDate));
+ #else
+                     localtime_r(&epochTime, &localDate);
+                     time_t localEpochTime = timegm(&localDate);
+diff --git a/src/engine/framework/System.cpp b/src/engine/framework/System.cpp
+index 4f697ce..5ad8a03 100644
+--- a/src/engine/framework/System.cpp
++++ b/src/engine/framework/System.cpp
+@@ -48,11 +48,15 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <unistd.h>
+ #include <signal.h>
+ #include <fcntl.h>
++#ifndef __AROS__
+ #include <sys/socket.h>
+ #include <sys/un.h>
++#endif
+ #include <sys/stat.h>
++#ifndef __AROS__
+ #include <sys/file.h>
+ #endif
++#endif
+ 
+ #if defined(DAEMON_USE_FLOAT_EXCEPTIONS)
+ 	#if defined(__USE_GNU) || defined(__FreeBSD__) || defined(_WIN32)
+@@ -89,6 +93,11 @@ static Cvar::Cvar<bool> cvar_common_shutdownOnDrop("common.shutdownOnDrop", "shu
+ static std::string singletonSocketPath;
+ #ifdef _WIN32
+ static HANDLE singletonSocket;
++#elif defined(__AROS__)
++// There are no Unix domain sockets on AROS: every instance stands alone,
++// and commands are not forwarded to one that is already running.
++#define SINGLETON_SOCKET_BASENAME "socket"
++static int singletonSocket = -1;
+ #else
+ #define SINGLETON_SOCKET_BASENAME "socket"
+ static int singletonSocket;
+@@ -204,6 +213,7 @@ static void CreateSingletonSocket()
+ 	singletonSocket = CreateNamedPipeA(singletonSocketPath.c_str(), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 1000, nullptr);
+ 	if (singletonSocket == INVALID_HANDLE_VALUE)
+ 		Sys::Error("Could not create singleton socket: %s", Sys::Win32StrError(GetLastError()));
++#elif defined(__AROS__)
+ #else
+ 	// Grab a lock to avoid race conditions. This lock is automatically released when
+ 	// the process quits, but it may remain if the homepath is on a network filesystem.
+@@ -262,6 +272,8 @@ static bool ConnectSingletonSocket()
+ 	}
+ 
+ 	return true;
++#elif defined(__AROS__)
++	return false;
+ #else
+ 	singletonSocket = socket(AF_UNIX, SOCK_STREAM, 0);
+ 	if (singletonSocket == -1)
+@@ -288,6 +300,8 @@ static void WriteSingletonSocket(Str::StringRef commands)
+ 		Log::Warn("Could not send commands through socket: %s", Sys::Win32StrError(GetLastError()));
+ 	else if (result != commands.size())
+ 		Log::Warn("Could not send commands through socket: Short write");
++#elif defined(__AROS__)
++	Q_UNUSED(commands);
+ #else
+ 	ssize_t result = write(singletonSocket, commands.data(), commands.size());
+ 	if (result == -1 || static_cast<size_t>(result) != commands.size())
+@@ -318,6 +332,7 @@ static void ReadSingletonSocketCommands()
+ 
+ 	Cmd::BufferCommandText(commands);
+ }
++#elif defined(__AROS__)
+ #else
+ static void ReadSingletonSocketCommands(int sock)
+ {
+@@ -352,6 +367,7 @@ void ReadSingletonSocket()
+ 		ReadSingletonSocketCommands();
+ 		DisconnectNamedPipe(singletonSocket);
+ 	}
++#elif defined(__AROS__)
+ #else
+ 	while (true) {
+ 		int sock = accept(singletonSocket, nullptr, nullptr);
+@@ -375,6 +391,7 @@ static void CloseSingletonSocket()
+ 	// We do not close the singleton socket on Windows because another thread is
+ 	// currently busy waiting for message. This would cause CloseHandle to block
+ 	// indefinitely. Instead we rely on process shutdown to close the handle.
++#elif defined(__AROS__)
+ #else
+ 	if (!haveSingletonLock)
+ 		return;
+@@ -568,7 +585,8 @@ void Error(Str::StringRef message)
+ }
+ 
+ // Translate non-fatal signals into a quit command
+-#ifndef _WIN32
++// (AROS: no signal masks or sigwait(); Ctrl-C ends the program the usual way)
++#if !defined(_WIN32) && !defined(__AROS__)
+ static void SignalHandler(int sig)
+ {
+ 	// Abort if we still haven't exited 1 second after shutdown started
+@@ -865,8 +883,10 @@ static void Init(int argc, char** argv)
+ 	// Don't let SDL set the timer resolution. We do that manually in Sys::Sleep.
+ 	SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, "0");
+ #else
++#ifndef __AROS__
+ 	// Translate non-fatal signals to a quit command
+ 	Sys::StartSignalThread();
++#endif
+ 
+ 	// Force a UTF-8 locale for LC_CTYPE so that terminals can output unicode
+ 	// characters. We keep all other locale facets as "C".
+diff --git a/src/engine/framework/VirtualMachine.cpp b/src/engine/framework/VirtualMachine.cpp
+index bc37ada..b44fb36 100644
+--- a/src/engine/framework/VirtualMachine.cpp
++++ b/src/engine/framework/VirtualMachine.cpp
+@@ -36,6 +36,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <windows.h>
+ #include <io.h>
+ #undef CopyFile
++#elif defined(__AROS__)
++#include <unistd.h>
++#include <fcntl.h>
++#include "nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h"
++#include "common/ArosSupport.h"
+ #else
+ #include <unistd.h>
+ #include <signal.h>
+@@ -178,6 +183,7 @@ static void CheckMinAddressSysctlTooLarge()
+ }
+ 
+ // Platform-specific code to load a module
++#ifndef __AROS__
+ static std::pair<Sys::OSHandle, IPC::Socket> InternalLoadModule(std::pair<IPC::Socket, IPC::Socket> pair, const char* const* args, bool reserve_mem, FS::File stderrRedirect = FS::File(), bool inheritEnvironment = false)
+ {
+ #ifdef _WIN32
+@@ -555,6 +561,8 @@ static std::pair<Sys::OSHandle, IPC::Socket> CreateNativeVM(std::pair<IPC::Socke
+ 	return InternalLoadModule(std::move(pair), args.data(), true);
+ }
+ 
++#endif // !__AROS__
++
+ static IPC::Socket CreateInProcessNativeVM(std::pair<IPC::Socket, IPC::Socket> pair, Str::StringRef name, VM::VMBase::InProcessInfo& inProcess) {
+ 	std::string filename = FS::Path::Build(FS::GetLibPath(), name + "-native-dll" + DLL_EXT);
+ 
+@@ -614,6 +622,33 @@ void VMBase::Create()
+ 	std::pair<IPC::Socket, IPC::Socket> pair = IPC::Socket::CreatePair();
+ 
+ 	IPC::Socket rootSocket;
++#ifdef __AROS__
++	// The game logic is a program of its own here, started as a process
++	// that shares the engine's handle table (see nacl_imc_aros.h): there is
++	// no Native Client, and no shared objects to load one from either.
++	if (type != TYPE_NATIVE_EXE) {
++		Sys::Error("Only native executable VMs are supported on AROS. "
++		           "Set vm.cgame.type and vm.sgame.type to 2.");
++	}
++	{
++		std::string module = FS::Path::Build(FS::GetLibPath(), name + "-native-exe");
++		Log::Notice("Loading VM module %s...", module.c_str());
++		// (LoadSeg() takes the path in its AROS form)
++		char nativePath[1024];
++		if (!Daemon_ArosNativePath(module.c_str(), nativePath, sizeof(nativePath)))
++			Sys::Drop("VM: The path of %s is too long", module);
++		arosProcess = NaClArosSpawn(nativePath, name.c_str(),
++			pair.second.GetHandle(), pair.first.GetHandle());
++		if (!arosProcess) {
++			char error[256];
++			NaClGetLastErrorString(error, sizeof(error));
++			Sys::Drop("VM: Failed to start %s: %s", module, error);
++		}
++		// (anything but INVALID_HANDLE: marks the VM as active)
++		processHandle = 1;
++		rootSocket = std::move(pair.first);
++	}
++#else
+ #if !defined(DAEMON_NACL_RUNTIME_ENABLED)
+ 	if (type == TYPE_NACL || type == TYPE_NACL_LIBPATH) {
+ 		Sys::Error("NaCl VM is not supported on this platform. "
+@@ -628,6 +663,7 @@ void VMBase::Create()
+ 	} else {
+ 		rootSocket = CreateInProcessNativeVM(std::move(pair), name, inProcess);
+ 	}
++#endif // !__AROS__
+ 	rootChannel = IPC::Channel(std::move(rootSocket));
+ 
+ 	if (type != TYPE_NATIVE_DLL && params.debug.Get())
+@@ -740,6 +776,11 @@ void VMBase::Free()
+ #ifdef _WIN32
+ 		// Closing the job object should kill the child process
+ 		CloseHandle(processHandle);
++#elif defined(__AROS__)
++		// It has been told to exit, and can not be made to.
++		if (!NaClArosReap(arosProcess, 5000))
++			Log::Warn("The %s VM does not exit", name);
++		arosProcess = nullptr;
+ #else
+ 		int status;
+ 		if (waitpid(processHandle, &status, WNOHANG) != 0) {
+diff --git a/src/engine/framework/VirtualMachine.h b/src/engine/framework/VirtualMachine.h
+index c5569a3..a1f098e 100644
+--- a/src/engine/framework/VirtualMachine.h
++++ b/src/engine/framework/VirtualMachine.h
+@@ -96,7 +96,12 @@ struct VMParams {
+ 	VMParams(std::string name, int vmTypeFlags)
+ 		: logSyscalls("vm." + name + ".logSyscalls", "dump all the syscalls in the " + name + ".syscallLog file", Cvar::NONE, false),
+ 		  vmType("vm." + name + ".type", "how the vm should be loaded for " + name, vmTypeFlags,
+-		         Util::ordinal(vmType_t::TYPE_NACL), 0, Util::ordinal(vmType_t::TYPE_END) - 1),
++#ifdef __AROS__
++		         Util::ordinal(vmType_t::TYPE_NATIVE_EXE), 0,
++#else
++		         Util::ordinal(vmType_t::TYPE_NACL), 0,
++#endif
++		         Util::ordinal(vmType_t::TYPE_END) - 1),
+ 		  debug("vm." + name + ".debug", "run a gdbserver on localhost:4014 to debug the VM", Cvar::NONE, false),
+ 		  debugLoader("vm." + name + ".debugLoader", "make nacl_loader dump information to " + name + "-nacl_loader.log", Cvar::NONE, 1, 0, 5) {
+ 	}
+@@ -161,6 +166,10 @@ private:
+ 
+ 	// Used for the NaCl VMs
+ 	Sys::OSHandle processHandle;
++#ifdef __AROS__
++	// The game logic process (see nacl_imc_aros.h)
++	void* arosProcess = nullptr;
++#endif
+ 
+ 	// Used by the native, in process VMs
+ 	InProcessInfo inProcess;
+diff --git a/src/engine/qcommon/net_aros.h b/src/engine/qcommon/net_aros.h
+new file mode 100644
+index 0000000..5d91dce
+--- /dev/null
++++ b/src/engine/qcommon/net_aros.h
+@@ -0,0 +1,214 @@
++/*
++===========================================================================
++Daemon BSD Source Code
++Copyright (c) 2026, Daemon Developers
++All rights reserved.
++
++Redistribution and use in source and binary forms, with or without
++modification, are permitted provided that the following conditions are met:
++    * Redistributions of source code must retain the above copyright
++      notice, this list of conditions and the following disclaimer.
++    * Redistributions in binary form must reproduce the above copyright
++      notice, this list of conditions and the following disclaimer in the
++      documentation and/or other materials provided with the distribution.
++    * Neither the name of the Daemon developers nor the
++      names of its contributors may be used to endorse or promote products
++      derived from this software without specific prior written permission.
++
++THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
++ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
++WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++DISCLAIMED. IN NO EVENT SHALL DAEMON DEVELOPERS BE LIABLE FOR ANY
++DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
++(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
++LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
++ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
++SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++===========================================================================
++*/
++
++// Sockets on AROS, for net_ip.cpp only (it is included in place of the
++// Unix socket headers).
++//
++// They come from bsdsocket.library, whose functions take the library base
++// from a "SocketBase" in scope and whose sockets are not file descriptors.
++// The program uses one base from all of its threads: the first thread to
++// need it opens the library and makes the base shareable, with errno handed
++// to the calling thread through an error hook. A stack that can not share a
++// base gets one base per thread instead. When no TCP/IP stack is running
++// there is no base at all: NET_ArosSocketBase() is null, networking stays
++// off and the name lookups fail.
++
++#ifndef ENGINE_QCOMMON_NET_AROS_H_
++#define ENGINE_QCOMMON_NET_AROS_H_
++
++// makes the bsdsocket.library headers declare getaddrinfo() and friends
++#define __CONFIG_ROADSHOW__
++
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <sys/ioctl.h>
++#include <sys/time.h>
++#include <netinet/in.h>
++#include <arpa/inet.h>
++#include <net/if.h>
++#include <netdb.h>
++#include <unistd.h>
++#include <errno.h>
++#include <stdlib.h>
++#include <pthread.h>
++
++// (the engine's logging macro has the name of an exec.library function)
++#pragma push_macro( "Debug" )
++#undef Debug
++
++#include <proto/exec.h>
++#include <proto/socket.h>
++#include <aros/asmcall.h>
++#include <utility/hooks.h>
++#include <libraries/bsdsocket.h>
++#include <bsdsocket/socketbasetags.h>
++
++#pragma pop_macro( "Debug" )
++
++// (names the engine uses for other things)
++#undef Remove
++#undef Insert
++
++namespace {
++
++enum { AROS_BASE_UNOPENED, AROS_BASE_SHARED, AROS_BASE_PER_THREAD };
++
++pthread_mutex_t arosBaseLock = PTHREAD_MUTEX_INITIALIZER;
++volatile int arosBaseMode = AROS_BASE_UNOPENED;
++struct Library *arosSharedBase;
++pthread_key_t arosBaseKey;
++pthread_t arosMainThread;
++struct Hook arosErrorHook;
++
++// runs on the thread that made the socket call
++AROS_UFH3( IPTR, NET_ArosErrorHook,
++	AROS_UFHA( struct Hook *, hook, A0 ),
++	AROS_UFHA( APTR, object, A2 ),
++	AROS_UFHA( struct ErrorHookMsg *, message, A1 ) )
++{
++	AROS_USERFUNC_INIT
++
++	(void) hook;
++	(void) object;
++
++	if ( message->ehm_Action == EHMA_Set_errno )
++	{
++		errno = message->ehm_Code;
++	}
++
++	return 0;
++
++	AROS_USERFUNC_EXIT
++}
++
++void NET_ArosCloseBase( void *base )
++{
++	if ( base != nullptr )
++	{
++		CloseLibrary( ( struct Library * ) base );
++	}
++}
++
++void NET_ArosCloseBases()
++{
++	if ( arosBaseMode == AROS_BASE_SHARED )
++	{
++		arosBaseMode = AROS_BASE_UNOPENED;
++		NET_ArosCloseBase( arosSharedBase );
++		arosSharedBase = nullptr;
++	}
++	// thread-specific destructors do not run for the thread that calls exit()
++	else if ( arosBaseMode == AROS_BASE_PER_THREAD && pthread_equal( pthread_self(), arosMainThread ) )
++	{
++		NET_ArosCloseBase( pthread_getspecific( arosBaseKey ) );
++		pthread_setspecific( arosBaseKey, nullptr );
++	}
++}
++
++struct Library *NET_ArosThreadBase()
++{
++	struct Library *base = ( struct Library * ) pthread_getspecific( arosBaseKey );
++
++	if ( base == nullptr )
++	{
++		base = OpenLibrary( ( CONST_STRPTR ) "bsdsocket.library", 4 );
++
++		if ( base != nullptr )
++		{
++			struct Library *SocketBase = base;
++
++			// have the library report errors through this thread's errno
++			SocketBaseTags( SBTM_SETVAL( SBTC_ERRNOLONGPTR ), ( IPTR ) &errno, TAG_DONE );
++			pthread_setspecific( arosBaseKey, base );
++		}
++	}
++
++	return base;
++}
++
++struct Library *NET_ArosSocketBase()
++{
++	if ( arosBaseMode == AROS_BASE_UNOPENED )
++	{
++		pthread_mutex_lock( &arosBaseLock );
++
++		if ( arosBaseMode == AROS_BASE_UNOPENED )
++		{
++			struct Library *SocketBase = OpenLibrary( ( CONST_STRPTR ) "bsdsocket.library", 4 );
++
++			if ( SocketBase == nullptr )
++			{
++				// no TCP/IP stack running: try again on the next call
++				pthread_mutex_unlock( &arosBaseLock );
++				return nullptr;
++			}
++
++			arosErrorHook.h_Entry = ( APTR ) NET_ArosErrorHook;
++
++			// the hook first: errno must already be per thread once the base is shared
++			if ( SocketBaseTags( SBTM_SETVAL( SBTC_ERROR_HOOK ), ( IPTR ) &arosErrorHook, TAG_DONE ) == 0 &&
++			     SocketBaseTags( SBTM_SETVAL( SBTC_CAN_SHARE_LIBRARY_BASES ), 1, TAG_DONE ) == 0 )
++			{
++				arosSharedBase = SocketBase;
++				atexit( NET_ArosCloseBases );
++				arosBaseMode = AROS_BASE_SHARED;
++			}
++			else
++			{
++				CloseLibrary( SocketBase );
++				pthread_key_create( &arosBaseKey, NET_ArosCloseBase );
++				arosMainThread = pthread_self();
++				atexit( NET_ArosCloseBases );
++				arosBaseMode = AROS_BASE_PER_THREAD;
++			}
++		}
++
++		pthread_mutex_unlock( &arosBaseLock );
++	}
++
++	return arosBaseMode == AROS_BASE_SHARED ? arosSharedBase : NET_ArosThreadBase();
++}
++
++} // namespace
++
++#define SocketBase NET_ArosSocketBase()
++
++#ifndef PF_INET
++#define PF_INET AF_INET
++#endif
++
++#undef select
++#define select( count, readSet, writeSet, exceptSet, timeout ) \
++	WaitSelect( count, readSet, writeSet, exceptSet, timeout, nullptr )
++
++// (interfaces have no index here: multicast goes out of the default one)
++#define if_nametoindex( name ) 0
++
++#endif // ENGINE_QCOMMON_NET_AROS_H_
+diff --git a/src/engine/qcommon/net_ip.cpp b/src/engine/qcommon/net_ip.cpp
+index 9af11e2..03f1648 100644
+--- a/src/engine/qcommon/net_ip.cpp
++++ b/src/engine/qcommon/net_ip.cpp
+@@ -80,6 +80,30 @@ namespace net {
+ static WSADATA  winsockdata;
+ static bool winsockInitialized = false;
+ 
++#elif defined( __AROS__ )
++
++#       include "net_aros.h"
++
++using SOCKET = int;
++constexpr SOCKET INVALID_SOCKET{-1};
++constexpr SOCKET SOCKET_ERROR{-1};
++
++// (declared by the headers, defined by nothing)
++const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
++
++#       define closesocket    CloseSocket
++#       define ioctlsocket( s, request, arg )    IoctlSocket( s, request, ( char * ) ( arg ) )
++#       define socketError    errno
++
++namespace net {
++	namespace errc {
++		constexpr auto resource_unavailable_try_again = EWOULDBLOCK;
++		constexpr auto address_not_available = EADDRNOTAVAIL;
++		constexpr auto address_family_not_supported = EAFNOSUPPORT;
++		constexpr auto connection_reset = ECONNRESET;
++	}  // namespace errc
++}  // namespace net
++
+ #else
+ 
+ #       if MAC_OS_X_VERSION_MIN_REQUIRED == 1020
+@@ -96,7 +120,7 @@ static bool winsockInitialized = false;
+ #       include <sys/types.h>
+ #       include <sys/time.h>
+ #       include <unistd.h>
+-#       if !defined( __sun ) && !defined( __sgi )
++#       if !defined( __sun ) && !defined( __sgi ) && !defined( __AROS__ )
+ #               include <ifaddrs.h>
+ #       endif
+ 
+@@ -289,6 +313,14 @@ static bool Sys_StringToSockaddr( const char *s, struct sockaddr *sadr, unsigned
+ 	hintsp->ai_family = family; // FIXME: all protocols are queried with AF_UNSPEC even if some are disabled by net_enabled
+ 	hintsp->ai_socktype = SOCK_DGRAM;
+ 
++#ifdef __AROS__
++	if ( NET_ArosSocketBase() == nullptr )
++	{
++		// no TCP/IP stack is running
++		return false;
++	}
++#endif
++
+ 	retval = getaddrinfo( s, nullptr, hintsp, &res );
+ 	int netEnabled = net_enabled->integer;
+ 
+@@ -387,6 +419,17 @@ void Sys_SockaddrToString( char *dest, int destlen, struct sockaddr *input )
+ 		inputlen = sizeof( struct sockaddr_in );
+ 	}
+ 
++#ifdef __AROS__
++	if ( NET_ArosSocketBase() == nullptr )
++	{
++		if ( destlen > 0 )
++		{
++			*dest = '\0';
++		}
++		return;
++	}
++#endif
++
+ 	if ( getnameinfo( input, inputlen, dest, destlen, nullptr, 0, NI_NUMERICHOST ) && destlen > 0 )
+ 	{
+ 		*dest = '\0';
+@@ -1530,6 +1573,14 @@ static void NET_GetLocalAddress()
+ 
+ 	numIP = 0;
+ 
++#ifdef __AROS__
++	if ( NET_ArosSocketBase() == nullptr )
++	{
++		*hostname = '\0';
++		return;
++	}
++#endif
++
+ 	if ( gethostname( hostname, sizeof( hostname ) ) == SOCKET_ERROR )
+ 	{
+ 		*hostname = '\0';
+@@ -1735,6 +1786,14 @@ void NET_EnableNetworking( bool serverMode )
+ 		return;
+ 	}
+ 
++#ifdef __AROS__
++	if ( NET_ArosSocketBase() == nullptr )
++	{
++		Log::Notice( "No TCP/IP stack is running: networking is disabled" );
++		return;
++	}
++#endif
++
+ 	networkingEnabled = true;
+ 
+ 	NET_OpenIP( serverMode );
+diff --git a/src/engine/sys/con_tty.cpp b/src/engine/sys/con_tty.cpp
+index 67d17f4..066e0c1 100644
+--- a/src/engine/sys/con_tty.cpp
++++ b/src/engine/sys/con_tty.cpp
+@@ -272,6 +272,15 @@ Initialize the console input (tty mode if possible)
+ */
+ void CON_Init_TTY()
+ {
++#ifdef __AROS__
++	// The console is only written to here: a shell window can not be read
++	// without waiting for a whole line, and the engine must not wait.
++	Log::Notice( "tty console mode disabled" );
++	ttycon_on = false;
++	stdin_active = false;
++	return;
++#endif
++
+ 	struct termios tc;
+ 
+ 	// If the process is backgrounded (running non-interactively),
+diff --git a/src/engine/sys/sdl_glimp.cpp b/src/engine/sys/sdl_glimp.cpp
+index 1d484a5..e415fe6 100644
+--- a/src/engine/sys/sdl_glimp.cpp
++++ b/src/engine/sys/sdl_glimp.cpp
+@@ -105,7 +105,16 @@ static Cvar::Cvar<bool> r_arb_shader_storage_buffer_object( "r_arb_shader_storag
+ static Cvar::Cvar<bool> r_arb_shading_language_420pack( "r_arb_shading_language_420pack",
+ 	"Use GL_ARB_shading_language_420pack if available", Cvar::NONE, true );
+ static Cvar::Cvar<bool> r_arb_sync( "r_arb_sync",
+-	"Use GL_ARB_sync if available", Cvar::NONE, true );
++	"Use GL_ARB_sync if available", Cvar::NONE,
++#ifdef __AROS__
++	/* Without it the dynamic geometry goes through buffers that are mapped
++	and unmapped for every batch, in place of the persistently mapped ring
++	buffers, with which the world came out as noise on the software
++	renderer of AROS (softpipe; not tried on others). */
++	false );
++#else
++	true );
++#endif
+ static Cvar::Cvar<bool> r_arb_texture_barrier( "r_arb_texture_barrier",
+ 	"Use GL_ARB_texture_barrier if available", Cvar::NONE, true );
+ static Cvar::Cvar<bool> r_arb_texture_gather( "r_arb_texture_gather",
+@@ -819,7 +828,14 @@ static bool GLimp_CreateWindow( bool fullscreen, bool bordered, const glConfigur
+ 	-- http://wiki.libsdl.org/SDL_GL_SetAttribute */
+ 	GLimp_SetAttributes( configuration );
+ 
++#ifdef __AROS__
++	/* SDL only opens the Intuition window when the SDL window is shown,
++	and gl.library needs that window to make a context for: a hidden
++	window can not have one. */
++	Uint32 flags = SDL_WINDOW_OPENGL;
++#else
+ 	Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_OPENGL;
++#endif
+ 
+ 	if ( r_allowResize->integer )
+ 	{
+diff --git a/src/shared/VMMain.cpp b/src/shared/VMMain.cpp
+index 5c0ab8c..03e3127 100644
+--- a/src/shared/VMMain.cpp
++++ b/src/shared/VMMain.cpp
+@@ -37,6 +37,10 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #if defined(__native_client__)
+ #include <unistd.h>
+ #endif
++#if defined(__AROS__)
++#include <unistd.h>
++#include "nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h"
++#endif
+ 
+ IPC::Channel VM::rootChannel;
+ 
+@@ -201,6 +205,15 @@ NORETURN static void TerminateHandler()
+ // Entry point called in a new process
+ int main(int argc, char** argv)
+ {
++#ifdef __AROS__
++	// The engine names its handle table, who this process is in it, and
++	// the socket handle (see nacl_imc_aros.h).
++	Sys::OSHandle rootSocket = argc == 4 ? NaClArosAttach(argv[1], argv[2], argv[3]) : -1;
++	if (rootSocket == -1) {
++		fprintf(stderr, "This program is not meant to be invoked directly, it must be invoked by the engine's VM loader.\n");
++		exit(1);
++	}
++#else
+ 	// The socket handle is sent as the first argument
+ 	if (argc != 2) {
+ 		fprintf(stderr, "This program is not meant to be invoked directly, it must be invoked by the engine's VM loader.\n");
+@@ -216,6 +229,7 @@ int main(int argc, char** argv)
+ 		fprintf(stderr, "Parameter is not a valid handle number\n");
+ 		exit(1);
+ 	}
++#endif
+ 
+ 	std::set_terminate(TerminateHandler);
+ 	// Set up crash handling for this process. This will allow crashes to be
+@@ -230,6 +244,14 @@ int main(int argc, char** argv)
+ 		Sys::Error(err.what());
+ 	}
+ 	// Other exceptions go to TerminateHandler()
++
++#ifdef __AROS__
++	// The engine has told this process to exit, and has closed its end of
++	// the socket. Elsewhere it kills the process at this point; here the
++	// process has to leave by itself, and must do so without running its
++	// static destructors, which would still try to talk to the engine.
++	_Exit(0);
++#endif
+ }
+ 
+ #endif
+diff --git a/srclibs.cmake b/srclibs.cmake
+index 08b1a31..81ca7cd 100644
+--- a/srclibs.cmake
++++ b/srclibs.cmake
+@@ -45,6 +45,12 @@ elseif (LINUX OR FREEBSD)
+         ${LIB_DIR}/nacl/native_client/src/shared/imc/posix/nacl_imc_posix.cc
+         ${LIB_DIR}/nacl/native_client/src/shared/imc/linux/nacl_imc.cc
+     )
++elseif (AROS)
++    # Message queues and memory blocks shared between processes
++    set(NACLLIST_NATIVE
++        ${LIB_DIR}/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.c
++        ${LIB_DIR}/nacl/native_client/src/shared/imc/aros/nacl_imc_aros.h
++    )
+ elseif (WIN32)
+     set(NACLLIST_NATIVE
+         ${LIB_DIR}/nacl/native_client/src/shared/imc/nacl_imc_common.cc

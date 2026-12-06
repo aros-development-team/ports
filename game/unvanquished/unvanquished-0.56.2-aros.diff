@@ -1,0 +1,17 @@
+diff --git a/src/shared/bg_parse.cpp b/src/shared/bg_parse.cpp
+index 418b6c7..1c0f964 100644
+--- a/src/shared/bg_parse.cpp
++++ b/src/shared/bg_parse.cpp
+@@ -41,6 +41,12 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA	02110-1301	USA
+ 		break; \
+ 	}
+ 
++#ifdef __AROS__
++// (both are type names in the AROS system headers)
++#define INTEGER CONFIGVAR_INTEGER
++#define FLOAT CONFIGVAR_FLOAT
++#endif
++
+ enum configVarType_t
+ {
+ 	INTEGER,

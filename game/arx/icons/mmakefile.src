@@ -1,0 +1,14 @@
+# $Id$
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+#MM- ports-game-arx : ports-game-arx-icons
+
+TARGETDIR := $(AROS_CONTRIB)/Games/Adventure/ArxLibertatis
+ICONS     := Arx
+
+%build_icons mmake=ports-game-arx-icons \
+	icons=$(ICONS) dir=$(TARGETDIR)
+
+
+%common

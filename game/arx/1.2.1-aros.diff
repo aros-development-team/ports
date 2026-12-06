@@ -1,0 +1,183 @@
+diff -ruN ArxLibertatis-1.2.1/CMakeLists.txt ArxLibertatis-1.2.1.aros/CMakeLists.txt
+--- ArxLibertatis-1.2.1/CMakeLists.txt	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/CMakeLists.txt	2026-12-06 00:59:24.380492242 +0000
+@@ -219,7 +219,9 @@
+ )
+ 
+ # Default runtime user and data directories
+-if(WIN32)
++if(AROS)
++	# AROS keeps the data and the user files next to the executable.
++elseif(WIN32)
+ 	set(USER_DIR          "Arx Libertatis"                CACHE STRING "User dir names")
+ elseif(MACOS)
+ 	set(DATA_DIR          "ArxLibertatis"                 CACHE STRING "Data dir names")
+@@ -885,6 +887,11 @@
+ 			# implementations today.
+ 			set(READDIR_IS_THREADSAFE 1)
+ 		endif()
++		if(AROS)
++			# AROS has no readdir_r at all, and its readdir() may be called
++			# concurrently on different dirstreams.
++			set(READDIR_IS_THREADSAFE 1)
++		endif()
+ 		
+ 		check_include_file("sys/stat.h" ARX_HAVE_SYS_STAT_H)
+ 		check_include_file("sys/errno.h" ARX_HAVE_SYS_ERRNO_H)
+diff -ruN ArxLibertatis-1.2.1/data/CMakeLists.txt ArxLibertatis-1.2.1.aros/data/CMakeLists.txt
+--- ArxLibertatis-1.2.1/data/CMakeLists.txt	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/data/CMakeLists.txt	2026-12-06 01:39:43.667857808 +0000
+@@ -107,6 +107,10 @@
+ 	512
+ )
+ 
++# The AROS port supplies the program's icon, so the SVG rasterising below is
++# not done - it would need Inkscape on the build host.
++if(NOT AROS)
++
+ add_icon(arx-libertatis
+ 	arx-libertatis.svg    1024
+ 	arx-libertatis-32.svg 32@2x 512
+@@ -125,3 +129,9 @@
+ 	arx-libertatis-icon
+ 	arx-libertatis-logo
+ )
++
++else()
++
++add_custom_target(data)
++
++endif()
+diff -ruN ArxLibertatis-1.2.1/src/graphics/font/Font.cpp ArxLibertatis-1.2.1.aros/src/graphics/font/Font.cpp
+--- ArxLibertatis-1.2.1/src/graphics/font/Font.cpp	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/graphics/font/Font.cpp	2026-12-06 01:57:45.335363056 +0000
+@@ -150,7 +150,14 @@
+ 	
+ 	if(m_info.weight != 0 && ftGlyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+ 		FT_Pos strength = FT_MulFix(m_size->face->units_per_EM, m_size->metrics.y_scale) / 24 * m_info.weight / 4;
++		#ifdef __AROS__
++		// freetype2.library exports FT_Outline_EmboldenXY but not
++		// FT_Outline_Embolden, which is the same call with one strength
++		// used for both directions.
++		FT_Outline_EmboldenXY(&ftGlyph->outline, strength, strength);
++		#else
+ 		FT_Outline_Embolden(&ftGlyph->outline, strength);
++		#endif
+ 	}
+ 	
+ 	if(FT_Render_Glyph(ftGlyph, FT_RENDER_MODE_NORMAL)) {
+diff -ruN ArxLibertatis-1.2.1/src/io/fs/FilePath.h ArxLibertatis-1.2.1.aros/src/io/fs/FilePath.h
+--- ArxLibertatis-1.2.1/src/io/fs/FilePath.h	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/io/fs/FilePath.h	2026-12-06 03:02:37.508491747 +0000
+@@ -204,11 +204,27 @@
+ 	
+ 	bool is_dot() const { return pathstr.length() == 1 && pathstr[0] == '.'; }
+ 	
++	#if ARX_PLATFORM == ARX_PLATFORM_AROS
++	/*!
++	 * An AmigaDOS path is rooted at a volume or assign name followed by a
++	 * colon ("Work:", "SYS:Libs/x") and has no leading separator, so the
++	 * generic test for one would call such a path relative and append it to
++	 * whatever it is combined with.
++	 */
++	bool has_volume() const {
++		size_t colon = pathstr.find(':');
++		return colon != std::string::npos && colon < pathstr.find(dir_sep);
++	}
++	#endif
++	
+ 	bool is_root() const {
+ 		return ((pathstr.length() == 1 && pathstr[0] == dir_sep)
+ 		#if ARX_PLATFORM == ARX_PLATFORM_WIN32
+ 			|| (pathstr.length() <= 3 && pathstr.length() >= 2 && pathstr[1] == ':')
+ 		#endif
++		#if ARX_PLATFORM == ARX_PLATFORM_AROS
++			|| (has_volume() && pathstr[pathstr.length() - 1] == ':')
++		#endif
+ 		);
+ 	}
+ 	
+@@ -218,6 +234,9 @@
+ 			#if ARX_PLATFORM == ARX_PLATFORM_WIN32
+ 			|| (pathstr.length() >= 2 && pathstr[1] == ':')
+ 			#endif
++			#if ARX_PLATFORM == ARX_PLATFORM_AROS
++			|| has_volume()
++			#endif
+ 		);
+ 	}
+ 	
+@@ -227,6 +246,9 @@
+ 			#if ARX_PLATFORM == ARX_PLATFORM_WIN32
+ 			|| (pathstr.length() >= 2 && pathstr[1] == ':')
+ 			#endif
++			#if ARX_PLATFORM == ARX_PLATFORM_AROS
++			|| has_volume()
++			#endif
+ 		);
+ 	}
+ 	
+diff -ruN ArxLibertatis-1.2.1/src/platform/Lock.cpp ArxLibertatis-1.2.1.aros/src/platform/Lock.cpp
+--- ArxLibertatis-1.2.1/src/platform/Lock.cpp	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/platform/Lock.cpp	2026-12-06 00:59:24.381243242 +0000
+@@ -22,10 +22,16 @@
+ #if ARX_HAVE_PTHREADS
+ 
+ Lock::Lock() : locked(false) {
++	#if ARX_PLATFORM == ARX_PLATFORM_AROS
++	// AROS has no PTHREAD_MUTEX_INITIALIZER / PTHREAD_COND_INITIALIZER
++	pthread_mutex_init(&mutex, NULL);
++	pthread_cond_init(&cond, NULL);
++	#else
+ 	const pthread_mutex_t mutex_init = PTHREAD_MUTEX_INITIALIZER;
+ 	mutex = mutex_init;
+ 	const pthread_cond_t cond_init = PTHREAD_COND_INITIALIZER;
+ 	cond = cond_init;
++	#endif
+ }
+ 
+ Lock::~Lock() {
+diff -ruN ArxLibertatis-1.2.1/src/platform/Platform.h ArxLibertatis-1.2.1.aros/src/platform/Platform.h
+--- ArxLibertatis-1.2.1/src/platform/Platform.h	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/platform/Platform.h	2026-12-06 00:59:24.381145842 +0000
+@@ -37,10 +37,13 @@
+ #define ARX_PLATFORM_LINUX   2
+ #define ARX_PLATFORM_MACOS   3
+ #define ARX_PLATFORM_HAIKU   4
++#define ARX_PLATFORM_AROS    5
+ #define ARX_PLATFORM_BSD     100 // Generic BSD system
+ #define ARX_PLATFORM_UNIX    101 // Generic UNIX system
+ 
+-#if defined(__linux)
++#if defined(__AROS__)
++	#define ARX_PLATFORM ARX_PLATFORM_AROS
++#elif defined(__linux)
+ 	#define ARX_PLATFORM ARX_PLATFORM_LINUX
+ #elif defined(_WIN32)
+ 	#define ARX_PLATFORM ARX_PLATFORM_WIN32
+diff -ruN ArxLibertatis-1.2.1/src/window/SDL2Window.cpp ArxLibertatis-1.2.1.aros/src/window/SDL2Window.cpp
+--- ArxLibertatis-1.2.1/src/window/SDL2Window.cpp	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/window/SDL2Window.cpp	2026-12-06 03:02:45.712674475 +0000
+@@ -477,6 +477,7 @@
+ 					case ARX_SDL_SYSWM_ANDROID:   windowSystem = "Android"; break;
+ 					case ARX_SDL_SYSWM_VIVANTE:   windowSystem = "Vivante"; break;
+ 					case ARX_SDL_SYSWM_OS2:       windowSystem = "OS2"; break;
++					case ARX_SDL_SYSWM_AROS:      windowSystem = "AROS"; break;
+ 					default: LogWarning << "Unknown SDL video backend: " << int(info.subsystem);
+ 				}
+ 				#if ARX_PLATFORM != ARX_PLATFORM_WIN32 && ARX_PLATFORM != ARX_PLATFORM_MACOS
+diff -ruN ArxLibertatis-1.2.1/src/window/SDL2Window.h ArxLibertatis-1.2.1.aros/src/window/SDL2Window.h
+--- ArxLibertatis-1.2.1/src/window/SDL2Window.h	2022-04-10 14:44:43.000000000 +0000
++++ ArxLibertatis-1.2.1.aros/src/window/SDL2Window.h	2026-12-06 03:02:45.702154574 +0000
+@@ -40,6 +40,11 @@
+ 	ARX_SDL_SYSWM_ANDROID,
+ 	ARX_SDL_SYSWM_VIVANTE,
+ 	ARX_SDL_SYSWM_OS2,
++	/*
++	 * AROS' SDL2 inserts SDL_SYSWM_MORPHOS at 9, shifting everything after it
++	 * by one against this list, and adds its own type at the end.
++	 */
++	ARX_SDL_SYSWM_AROS = 16,
+ } ARX_SDL_SYSWM_TYPE;
+ 
+ class SDL2Window arx_final : public RenderWindow {

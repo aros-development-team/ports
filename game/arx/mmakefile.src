@@ -6,16 +6,17 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM- ports-game-arx : \
 #MM     workbench-libs-freetype-linklibs \
-#MM     contrib-sdl \
+#MM     workbench-libs-png \
+#MM     development-sdl2 \
 #MM     contrib-openal \
 #MM     ports-libs-glew \
 #MM     libglew-includes-copy \
 #MM     development-libs-boost \
-#MM     ports-game-arx-fetch \
-#MM     ports-game-arx-icon
+#MM     workbench-libs-glm-includes \
+#MM     ports-game-arx-fetch
 
 PACKAGE       := ArxLibertatis
-VERSION       := 1.1.2-r1
+VERSION       := 1.2.1
 TARGETDIR     := $(AROS_CONTRIB)/Games/Adventure/ArxLibertatis
 REPOSITORIES  := https://github.com/arx/ArxLibertatis/archive
 
@@ -25,7 +26,12 @@ NOWARN_FLAGS  := $(NOWARN_ERROR) $(NOWARN_RETURN_TYPE) $(NOWARN_UNUSED_VARIABLE)
         -Wno-aligned-new -Wno-deprecated-copy
 
 # The Boost in the SDK needs C++14 (Arx would ask for C++11)
-USER_CXXFLAGS := -std=gnu++14 $(NOWARN_FLAGS) -I$(AROS_CONTRIB_INCLUDES)
+#
+# BOOST_HAS_GETTIMEOFDAY: Boost does not recognise AROS, so it leaves
+# gettimeofday() undeclared to itself and date_time's microsec_clock is never
+# defined - which breaks every translation unit including <boost/date_time.hpp>.
+# AROS does have gettimeofday(), so tell Boost so.
+USER_CXXFLAGS := -std=gnu++14 -DBOOST_HAS_GETTIMEOFDAY $(NOWARN_FLAGS) -I$(AROS_CONTRIB_INCLUDES)
 
 #USER_INCLUDES :=  -I$(AROS_CONTRIB_INCLUDES)
 #USER_LDFLAGS  :=-L$(AROS_CONTRIB_LIB)
@@ -33,35 +39,39 @@ USER_CXXFLAGS := -std=gnu++14 $(NOWARN_FLAGS) -I$(AROS_CONTRIB_INCLUDES)
 ARX_OPTIONS   := \
     -DCMAKE_INSTALL_BINDIR=$(TARGETDIR) \
     -DCMAKE_INSTALL_DATAROOTDIR=$(TARGETDIR) \
-    -DCMAKE_BUILD_TYPE=Debug \
-    -DUSE_CXX11:BOOL=OFF \
-    -DARX_HAVE_POSIX_FILESYSTEM:BOOL=ON \
+    -DINSTALL_DATADIR=$(TARGETDIR) \
+    -DCMAKE_BUILD_TYPE=Release \
     -DUSE_STATIC_LIBS:BOOL=ON \
     -DBUILD_CRASHREPORTER:BOOL=OFF \
-    .DARX_HAVE_OPENGL=YES \
-    -DUSE_SDL:BOOL=ON \
+    -DINSTALL_BLENDER_PLUGIN:BOOL=OFF \
+    -DBUILD_IO_LIBRARY:BOOL=OFF \
+    -DUSE_LTO:BOOL=OFF \
+    -DWITH_SDL=2 \
+    -DWITH_OPENGL=glew \
     -DBUILD_TOOLS:BOOL=OFF \
     -DSCRIPTDIR=$(TARGETDIR) \
-    -DDEBUG:BOOL=ON \
-    -DDEBUG_EXTRA:BOOL=ON \
     -DFREETYPE_LIBRARY=$(AROS_LIB)/libfreetype2.a \
     -DFREETYPE_INCLUDE_DIRS=$(AROS_INCLUDES)/freetype \
+    -DPNG_LIBRARY=$(AROS_LIB)/libpng.a \
+    -DPNG_PNG_INCLUDE_DIR=$(AROS_INCLUDES) \
     -DZLIB_LIBRARY=$(AROS_LIB)/libz.a \
     -DZLIB_INCLUDE_DIR=$(AROS_INCLUDES) \
     -DOPENAL_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
     -DOPENAL_LIBRARY=$(AROS_LIB)/libopenal.a \
     -DOPENAL_EFX_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
-    -DBOOST_INCLUDEDIR=$(AROS_INCLUDES)/boost \
-    -DSDL_LIBRARY=$(AROS_LIB)/libSDL.a \
-    -DSDL_INCLUDE_DIR=$(AROS_INCLUDES)/SDL \
+    -DGLM_ROOT_DIR=$(AROS_INCLUDES) \
+    -DSDL2_LIBRARY=$(AROS_LIB)/libSDL2.a \
+    -DSDL2_INCLUDE_DIR=$(AROS_INCLUDES)/SDL2 \
     -DOPENGL_INCLUDE_DIR=$(AROS_INCLUDES)/GL \
     -DOPENGL_gl_LIBRARY=$(AROS_LIB)/libGL.a \
     -DGLEW_INCLUDE_DIR=$(AROS_INCLUDES)/GL \
     -DGLEW_LIBRARY=$(AROS_LIB)/libglew.a \
     -DBOOST_INCLUDEDIR=$(AROS_INCLUDES)
 
+# A github tag archive is only named after its tag ("1.2.1.tar.gz"), so the
+# download is kept in a directory of its own.
 %fetch mmake=ports-game-arx-fetch archive="$(VERSION)" suffixes="tar.gz" \
-        location=$(PORTSSOURCEDIR) destination=$(PORTSDIR)/arx \
+        location=$(PORTSSOURCEDIR)/arx destination=$(PORTSDIR)/arx \
         archive_origins=$(REPOSITORIES) \
         patches_specs=$(VERSION)-aros.diff::-p0
 
@@ -71,16 +81,8 @@ ARX_OPTIONS   := \
 
 %create_patch mmake=ports-game-arx-create-patch \
         archive="$(VERSION)" srcdir="$(PACKAGE)-$(VERSION)" \
-        suffixes="tar.gz" destination="$(PORTSDIR)/arx"
-
-$(PORTSDIR)/arx/Arx.info.src : $(SRCDIR)/$(CURDIR)/Arx.info.src 
-	@$(CP) $< $@
-
-#MM
-ports-game-arx-iconsrc : $(PORTSDIR)/arx/Arx.info.src
-
-%build_icons mmake=ports-game-arx-icon icons=Arx dir=$(TARGETDIR) srcdir=$(PORTSDIR)/arx image=$(PACKAGE)-$(VERSION)/data/icons/arx-libertatis.png
-#MM ports-game-arx-icon : ports-game-arx-iconsrc
+        suffixes="tar.gz" location=$(PORTSSOURCEDIR)/arx \
+        destination="$(PORTSDIR)/arx"
 
 #MM
 ports-game-arx-clean :

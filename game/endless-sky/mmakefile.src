@@ -17,9 +17,10 @@ REPOSITORIES   := https://github.com/endless-sky/endless-sky/archive/refs/tags
 #MM- ports-game-endless-sky-libs : \
 #MM     includes linklibs contrib-sdl2 workbench-libs-mesa-linklib \
 #MM     ports-libs-glew workbench-libs-png-linklib workbench-libs-jpeg-linklib \
-#MM     contrib-openal development-libflac workbench-libs-z \
+#MM     contrib-openal development-flac workbench-libs-z \
 #MM     linklibs-minizip-static workbench-libs-minizip-includes-copy \
-#MM     workbench-libs-minizip-pkgc linklibs-pthread
+#MM     workbench-libs-minizip-pkgc linklibs-pthread linklibs-mad \
+#MM     workbench-libs-uuid-linklib
 
 #MM- ports-game : ports-game-endless-sky
 

@@ -19,6 +19,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM     ports-libs-glew \
 #MM     libglew-includes-copy \
 #MM     contrib-sdl2 \
+#MM     development-SDL2_ttf \
 #MM     development-flac \
 #MM     contrib-libiconv \
 #MM     ports-emulation-gamelauncher-fetch

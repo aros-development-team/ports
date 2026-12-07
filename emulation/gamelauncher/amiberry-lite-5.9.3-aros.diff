@@ -45,7 +45,7 @@ diff -ruN amiberry-lite-5.9.3/aros/whdload.c amiberry-lite-5.9.3.aros/aros/whdlo
 +#define MAKE_ID(a, b, c, d) ((ULONG)(a) << 24 | (ULONG)(b) << 16 | (ULONG)(c) << 8 | (ULONG)(d))
 +#endif
 +
-+const TEXT version[] = "$VER: WHDLoad 2.1 (22.11.2026) Amiberry";
++static const TEXT version[] __attribute__((used)) = "$VER: WHDLoad 2.1 (22.11.2026) Amiberry";
 +
 +/* amiberry's main (src/osdep/amiberry.cpp) */
 +int amiberry_aros_main(int argc, char *argv[]);
@@ -639,7 +639,7 @@ diff -ruN amiberry-lite-5.9.3/cmake/Dependencies.cmake amiberry-lite-5.9.3.aros/
  find_package(FLAC REQUIRED)
  find_package(PNG REQUIRED)
  if(USE_MPG123)
-@@ -103,10 +132,23 @@
+@@ -103,10 +132,24 @@
  get_target_property(SDL2_INCLUDE_DIRS SDL2::SDL2 INTERFACE_INCLUDE_DIRECTORIES)
  target_include_directories(${PROJECT_NAME} PRIVATE ${SDL2_INCLUDE_DIRS} ${SDL2_IMAGE_INCLUDE_DIR} ${SDL2_TTF_INCLUDE_DIR})
  
@@ -657,14 +657,15 @@ diff -ruN amiberry-lite-5.9.3/cmake/Dependencies.cmake amiberry-lite-5.9.3.aros/
  add_subdirectory(external/capsimage)
 +endif ()
 +if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
-+    # No GUI, so no guisan (nor SDL2_ttf/SDL2_image), and no SDL2 library:
-+    # only its headers, for types (osdep/aros_sdlvideo.h)
++    # No GUI, so no guisan and no SDL2_image. SDL2 itself is mostly replaced
++    # by native code (osdep/aros_sdlvideo.h redirects the calls), but
++    # SDL2_ttf is linked below and pulls in the SDL2 parts it uses.
 +    target_link_libraries(${PROJECT_NAME} PRIVATE)
 +else ()
  add_subdirectory(external/libguisan)
  
  target_include_directories(guisan PRIVATE ${SDL2_INCLUDE_DIRS} ${SDL2_IMAGE_INCLUDE_DIR} ${SDL2_TTF_INCLUDE_DIR})
-@@ -117,8 +159,14 @@
+@@ -117,8 +160,14 @@
          guisan
          mt32emu
  )
@@ -673,7 +674,7 @@ diff -ruN amiberry-lite-5.9.3/cmake/Dependencies.cmake amiberry-lite-5.9.3.aros/
 +endif ()
 +if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
 +    # Static SDK libraries; nothing pulls them in transitively there.
-+    target_link_libraries(${PROJECT_NAME} PRIVATE FLAC png z asl intuition mui muimaster)
++    target_link_libraries(${PROJECT_NAME} PRIVATE SDL2_ttf SDL2 FLAC png z asl intuition mui muimaster)
 +endif ()
 +# AROS has no libdl, and pthread comes in through the link libraries rather
 +# than as -lpthread.
@@ -681,7 +682,7 @@ diff -ruN amiberry-lite-5.9.3/cmake/Dependencies.cmake amiberry-lite-5.9.3.aros/
      target_link_libraries(${PROJECT_NAME} PRIVATE pthread dl)
  endif()
  # mpg123 is optional at build time (HAVE_MPG123 guards the decoder).
-@@ -166,7 +214,12 @@
+@@ -166,7 +215,12 @@
  # capsimage and floppybridge are plugins (not linked into amiberry-lite) but
  # are copied by post-build commands. Explicit dependencies ensure they are
  # built.
@@ -754,15 +755,29 @@ diff -ruN amiberry-lite-5.9.3/cmake/SourceFiles.cmake amiberry-lite-5.9.3.aros/c
      message("Using ImGui for GUI")
      list(APPEND SOURCE_FILES external/ImGuiFileDialog/ImGuiFileDialog.cpp)
  else ()
-@@ -396,7 +436,6 @@
+@@ -395,8 +435,14 @@
+         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/packaging/MacOSXBundleInfo.plist.in"
  )
  
++# A $VER: tag dates dd.mm.yyyy, not the ISO order used elsewhere.
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    set(AMIBERRY_VER_DATE "${AMIBERRY_BUILD_DAY}.${AMIBERRY_BUILD_MONTH}.${AMIBERRY_BUILD_YEAR}")
++else ()
++    set(AMIBERRY_VER_DATE "${AMIBERRY_BUILD_YEAR}-${AMIBERRY_BUILD_MONTH}-${AMIBERRY_BUILD_DAY}")
++endif ()
++
  target_compile_definitions(${PROJECT_NAME} PRIVATE
 -        _FILE_OFFSET_BITS=64
          AMIBERRY_VERSION="${AMIBERRY_PRODUCT_VERSION}"
          AMIBERRY_VERSION_PRE_RELEASE="${VERSION_PRE_RELEASE}"
          AMIBERRY_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
-@@ -411,6 +450,22 @@
+@@ -406,11 +452,27 @@
+         AMIBERRY_BUILD_YEAR=${AMIBERRY_BUILD_YEAR}
+         AMIBERRY_BUILD_MONTH=${AMIBERRY_BUILD_MONTH_INT}
+         AMIBERRY_BUILD_DAY=${AMIBERRY_BUILD_DAY_INT}
+-        AMIBERRY_BUILD_DATE="${AMIBERRY_BUILD_YEAR}-${AMIBERRY_BUILD_MONTH}-${AMIBERRY_BUILD_DAY}"
++        AMIBERRY_BUILD_DATE="${AMIBERRY_VER_DATE}"
+         AMIBERRY_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/${PROJECT_NAME}"
          AMIBERRY_LIBDIR="${CMAKE_INSTALL_FULL_LIBDIR}/${PROJECT_NAME}"
  )
  
@@ -785,7 +800,7 @@ diff -ruN amiberry-lite-5.9.3/cmake/SourceFiles.cmake amiberry-lite-5.9.3.aros/c
  if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "arm64")
      target_compile_definitions(${PROJECT_NAME} PRIVATE CPU_AARCH64)
      target_sources(${PROJECT_NAME} PRIVATE
-@@ -445,6 +500,14 @@
+@@ -445,6 +507,14 @@
  target_compile_options(${PROJECT_NAME} PRIVATE -fno-pie)
  target_link_options(${PROJECT_NAME} PRIVATE -no-pie)
  
@@ -800,7 +815,7 @@ diff -ruN amiberry-lite-5.9.3/cmake/SourceFiles.cmake amiberry-lite-5.9.3.aros/c
  # Apply target-specific flags from StandardProjectSettings.cmake.
  # These are target-scoped so they don't leak into the external/ subdirectory
  # builds (mt32emu, floppybridge, capsimage, guisan).
-@@ -488,3 +551,29 @@
+@@ -488,3 +558,29 @@
          ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
  )
  
@@ -2169,7 +2184,24 @@ diff -ruN amiberry-lite-5.9.3/src/main.cpp amiberry-lite-5.9.3.aros/src/main.cpp
  #include "gensound.h"
  #include "audio.h"
  #include "events.h"
-@@ -609,7 +613,9 @@
+@@ -72,8 +76,15 @@
+ #include "fsdb_host.h"
+ #include "keyboard.h"
+ 
+-// Special version string so that AmigaOS can detect it
++// Special version string so that AmigaOS can detect it. When main() lives
++// elsewhere that program carries the $VER tag, and a second one here would
++// leave Version reporting whichever it found first; usage() still prints
++// this, so keep the text and drop only the magic prefix.
++#ifdef NO_MAIN_IN_MAIN_C
++static const char __ver[] = "Amiberry-Lite v" AMIBERRY_VERSION " (" AMIBERRY_BUILD_DATE ")";
++#else
+ static const char __ver[] = "$VER: Amiberry-Lite v" AMIBERRY_VERSION " (" AMIBERRY_BUILD_DATE ")";
++#endif
+ 
+ long int version = 256 * 65536L * UAEMAJOR + 65536L * UAEMINOR + UAESUBREV;
+ 
+@@ -609,7 +620,9 @@
  	if (p->socket_emu) {
  		write_log (_T("Compile-time option of BSDSOCKET_SUPPORTED was not enabled.  You can't use bsd-socket emulation.\n"));
  		p->socket_emu = 0;
@@ -2180,7 +2212,7 @@ diff -ruN amiberry-lite-5.9.3/src/main.cpp amiberry-lite-5.9.3.aros/src/main.cpp
  	}
  #endif
  	if (p->socket_emu && p->uaeboard >= 3) {
-@@ -1088,7 +1094,8 @@
+@@ -1088,7 +1101,8 @@
  			{
  				auto* const txt = parsetextpath(argv[++i]);
  				const auto txt2 = get_filename_extension(txt); // Extract the extension from the string  (incl '.')
@@ -2190,13 +2222,13 @@ diff -ruN amiberry-lite-5.9.3/src/main.cpp amiberry-lite-5.9.3.aros/src/main.cpp
  				{
  					write_log("WHDLoad... %s\n", txt);
  					add_file_to_mru_list(lstMRUWhdloadList, std::string(txt));
-@@ -1398,7 +1405,25 @@
+@@ -1398,6 +1412,24 @@
  	else if (restart_program == 3)
  		no_gui = false;
  	restart_program = 0;
 +#ifdef __AROS__
 +	// No GUI on AROS: without a game on the command line, ask for one
- 	if (! no_gui) {
++	if (! no_gui) {
 +		if (! aros_ui_pick_game ())
 +			return 1;
 +		no_gui = true;
@@ -2212,11 +2244,10 @@ diff -ruN amiberry-lite-5.9.3/src/main.cpp amiberry-lite-5.9.3.aros/src/main.cpp
 +	gui_update ();
 +	aros_prof_init ();
 +#endif
-+	if (! no_gui) {
+ 	if (! no_gui) {
  		const auto err = gui_init ();
  		copy_prefs(&changed_prefs, &currprefs);
- 		set_config_changed ();
-@@ -1498,7 +1523,12 @@
+@@ -1498,7 +1530,12 @@
  		leave_program ();
  		quit_program = 0;
  	}
@@ -7920,23 +7951,6 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/dpi_handler.cpp amiberry-lite-5.9.3.aros
  #include "dpi_handler.hpp"
  
  float DPIHandler::get_scale() {
-@@ -20,6 +23,9 @@
- }
- 
- void DPIHandler::set_font_size(TTF_Font* font, float size) {
-+#ifdef __AROS__
-+    (void)font; (void)size;   // no GUI fonts on AROS
-+#else
-     constexpr int display_index{0};
-     float hdpi{};
-     float vdpi{};
-@@ -29,5 +35,6 @@
-         static_cast<int>(size / get_scale()),
-         static_cast<unsigned int>(hdpi),
-         static_cast<unsigned int>(vdpi));
-+#endif
- #endif
- }
 diff -ruN amiberry-lite-5.9.3/src/osdep/fsdb_host.cpp amiberry-lite-5.9.3.aros/src/osdep/fsdb_host.cpp
 --- amiberry-lite-5.9.3/src/osdep/fsdb_host.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/osdep/fsdb_host.cpp	2026-11-22 18:09:43

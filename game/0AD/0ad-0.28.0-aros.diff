@@ -712,7 +712,7 @@ new file mode 100644
 index 0000000..73a1785
 --- /dev/null
 +++ b/source/lib/sysdep/os/aros/aros.cpp
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,163 @@
 +/* Copyright (C) 2026 Wildfire Games.
 + *
 + * Permission is hereby granted, free of charge, to any person obtaining
@@ -758,6 +758,7 @@ index 0000000..73a1785
 +#include <dos/dostags.h>
 +#include <exec/memory.h>
 +#include <intuition/intuition.h>
++#include <workbench/startup.h>
 +
 +// stack the main thread asks for (the simulation and the script engine
 +// recurse deeply; the shell's default is far too small).
@@ -815,17 +816,30 @@ index 0000000..73a1785
 +	return path;
 +}
 +
++// Defined by the C startup code (compiler/autoinit/fromwb.c).
++extern "C" struct WBStartup *WBenchMsg;
++
 +OsPath sys_ExecutablePathname()
 +{
 +	char dir[1024];
 +	char name[256];
++	const char* leaf = NULL;
 +
 +	if(!NameFromLock(GetProgramDir(), dir, sizeof(dir)))
 +		return OsPath();
-+	if(!GetProgramName(name, sizeof(name)))
++
++	// GetProgramName() reads the CLI structure, which a program started
++	// from Workbench does not have. There the name is the first argument
++	// of the startup message, which is the tool itself.
++	if(GetProgramName(name, sizeof(name)))
++		leaf = (const char*)FilePart(name);
++	else if(WBenchMsg && WBenchMsg->sm_ArgList)
++		leaf = (const char*)WBenchMsg->sm_ArgList[0].wa_Name;
++
++	if(!leaf || !*leaf)
 +		return OsPath();
 +
-+	return OsPath(PosixFromNative(dir)) / OsPath((const char*)FilePart(name));
++	return OsPath(PosixFromNative(dir)) / OsPath(leaf);
 +}
 +
 +// @return index of the chosen button (1 = leftmost, ..., 0 = rightmost),

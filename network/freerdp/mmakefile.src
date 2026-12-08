@@ -22,6 +22,18 @@ USER_CFLAGS := -D_XOPEN_SOURCE=700 -D__BSD_VISIBLE=1 -D__STDC_NO_THREADS__=1
 USER_CXXFLAGS := $(USER_CFLAGS)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
+# The archive paths come from the SDK's own .pc files rather than being named
+# here. A cmake find module holds one cache entry per archive and feeds it
+# straight into IMPORTED_LOCATION, so an entry has to name a single file and
+# cannot carry a link line. What a package itself depends on is picked up
+# separately by FindOpenSSL's own openssl.pc query, which runs because UNIX is
+# set below.
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+aros_pc_archives = $(shell $(AROS_PKGCONFIG) --libs-only-l $(1) | \
+    $(SED) -e 's#-l\([^ ]*\)#$(AROS_LIB)/lib\1.a#g' -e 's#  *#;#g' -e 's#;*$$##')
+# A .pc names the package's own library first, then what it requires.
+aros_pc_archive = $(firstword $(subst ;, ,$(call aros_pc_archives,$(1))))
+
 #MM- ports-network-freerdp-libs : includes linklibs compiler-startup workbench-devs-AHI-subsystem contrib-openssl workbench-libs-z
 
 #MM- ports-network : ports-network-freerdp
@@ -35,7 +47,6 @@ FREERDP_OPTIONS := \
         -DUNIX=1 \
         -DCMAKE_SYSTEM_PREFIX_PATH=/ \
         -DCMAKE_TRY_COMPILE_TARGET_TYPE=EXECUTABLE \
-        -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
         -DCMAKE_INSTALL_BINDIR= \
         -DCMAKE_INSTALL_LIBDIR= \
         -DBUILD_SHARED_LIBS=OFF \
@@ -43,10 +54,10 @@ FREERDP_OPTIONS := \
         -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
         -DOPENSSL_ROOT_DIR=$(AROS_DEVELOPER) \
         -DOPENSSL_INCLUDE_DIR=$(AROS_INCLUDES) \
-        -DOPENSSL_CRYPTO_LIBRARY=$(AROS_LIB)/libcrypto.a \
-        -DOPENSSL_SSL_LIBRARY=$(AROS_LIB)/libssl.a \
+        -DOPENSSL_CRYPTO_LIBRARY=$(call aros_pc_archive,libcrypto) \
+        -DOPENSSL_SSL_LIBRARY=$(call aros_pc_archive,libssl) \
         -DZLIB_INCLUDE_DIR=$(AROS_INCLUDES) \
-        -DZLIB_LIBRARY=$(AROS_LIB)/libz.a \
+        -DZLIB_LIBRARY=$(call aros_pc_archive,zlib) \
         -DCHANNEL_PRINTER=ON \
         -DCHANNEL_PRINTER_CLIENT=ON \
         -DWITH_UNICODE_BUILTIN=ON \

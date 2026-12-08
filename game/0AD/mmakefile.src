@@ -120,22 +120,34 @@ ZAD_CXX         := $(strip $(subst $(CC_PREFIX),,$(TARGET_CXX)))
 ZAD_OPTIONS     := --without-atlas --without-tests --without-nvtt --without-lobby \
                    --without-miniupnpc --without-dap-interface --minimal-flags
 
+AROS_PKGCONFIG  := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+
+# The include paths of the libraries that keep their headers in a directory of
+# their own, and the defines a static link of them needs (CURL_STATICLIB comes
+# from libcurl, _GNU_SOURCE from SDL2). Everything that queries pkg-config is
+# a recursive assignment, so that it runs once the .pc files are in place.
+ZAD_PKGCFLAGS    = $(shell $(AROS_PKGCONFIG) --cflags \
+                       mozjs-128 sdl2 libxml-2.0 freetype2 libcurl)
+
 # (-D__BSD_VISIBLE: the socket headers; U_STATIC_IMPLEMENTATION: ICU is a
 # static library; --minimal-flags leaves the optimisation level to us)
-ZAD_CXXFLAGS    := $(TARGET_ISA_CFLAGS) -O2 -fno-omit-frame-pointer $(CFLAGS_EXCEPTIONS) \
-                   -I$(AROS_INCLUDES)/mozjs-128 -I$(AROS_INCLUDES)/SDL2 \
-                   -I$(AROS_INCLUDES)/libxml2 -I$(AROS_INCLUDES)/freetype \
+ZAD_CXXFLAGS     = $(TARGET_ISA_CFLAGS) -O2 -fno-omit-frame-pointer $(CFLAGS_EXCEPTIONS) \
+                   $(ZAD_PKGCFLAGS) \
                    -I$(AROS_CONTRIB_INCLUDES) \
                    -D__BSD_VISIBLE=1 -DU_STATIC_IMPLEMENTATION
 ZAD_CFLAGS      := $(TARGET_ISA_CFLAGS) -O2 -fno-omit-frame-pointer
 ZAD_LDFLAGS     := $(TARGET_ISA_CFLAGS) -nix -static-libstdc++ -L$(AROS_CONTRIB_LIB)
 
-# in link order
-ZAD_LIBS        := mozjs128 mozjs128-rust enet sodium fmt \
-                   curl ssl crypto brotlidec brotlicommon zstd \
-                   xml2 icui18n icuuc icudata freetype2.static png \
-                   vorbisfile vorbis ogg SDL2 openal \
-                   iconv bz2 lzma z atomic pthread
+# The libraries, as the bare names premake wants. It puts the whole list in a
+# link group, so neither order nor a duplicate entry matters. Each package
+# brings in what it depends on as well; the names after them have no .pc file.
+# freetype cannot come from pkg-config on this side: freetype2.pc names the
+# shared stub -lfreetype2, and this port links the static archive
+# libfreetype2.static.a instead.
+ZAD_PACKAGES    := mozjs-128 libsodium libcurl libxml-2.0 icu-i18n libpng \
+                   vorbisfile sdl2 openal
+ZAD_PKGLIBS      = $(patsubst -l%,%,$(shell $(AROS_PKGCONFIG) --libs-only-l $(ZAD_PACKAGES)))
+ZAD_LIBS         = $(ZAD_PKGLIBS) enet fmt freetype2.static iconv atomic pthread
 
 # The generated makefiles are run by a make of their own: they use variables
 # (TARGET, ...) that this build passes down its command lines, and so cannot

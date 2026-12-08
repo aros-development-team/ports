@@ -8,7 +8,6 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM  includes \
 #MM  linklibs \
 #MM  workbench-libs-z \
-#MM  workbench-libs-png \
 #MM  ports-audio-milkytracker-examples \
 #MM  ports-audio-milkytracker-fetch
 
@@ -282,9 +281,14 @@ CXXFILES := \
     $(TRACKER_FX_FILES) \
     $(AROS_FILES)
 
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+# DecompressorGZIP.cpp calls gzopen/gzread/gzclose. libstdc++ has no
+# pkg-config file, so it stays named explicitly.
+MILKYTRACKER_LIBS = $(patsubst -l%,%,$(shell $(AROS_PKGCONFIG) --libs-only-l zlib))
+
 %build_prog mmake=ports-audio-milkytracker progname=MilkyTracker \
     cxxfiles="$(CXXFILES)" targetdir=$(TARGETDIR) \
-    uselibs="z png stdc++"
+    uselibs="$(MILKYTRACKER_LIBS) stdc++"
 
 ############################################################################################################
 

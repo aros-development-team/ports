@@ -37,9 +37,14 @@ FILES := \
     $(PORTSDIR)/screenrecorder/$(ARCHBASE)/init \
     $(PORTSDIR)/screenrecorder/$(ARCHBASE)/appclass
 
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+# video_avi.c drives the JPEG encoder and video_png.c and video_mng.c write
+# their streams with raw zlib, so both are this port's own dependencies.
+SCREENRECORDER_LIBS = $(patsubst -l%,%,$(shell $(AROS_PKGCONFIG) --libs-only-l libjpeg zlib))
+
 %build_prog mmake=ports-video-screenrecorder progname=ScreenRecorder \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="jpeg z"
+    uselibs="$(SCREENRECORDER_LIBS)"
 
 %fetch mmake=ports-video-screenrecorder-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/screenrecorder \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.bz2" \

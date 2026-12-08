@@ -36,7 +36,8 @@ OT_DATADIR   := $(PORTSDIR)/$(PACKAGE)/$(DATAARCH)
 #   VCS_IDREV=false    - the tarball has no .git, so let version detection fail
 #                        quietly instead of shelling out to git per build.
 #   TYRIAN_DIR         - the game data lives next to the executable.
-#   SDL_*              - substitutes for the pkg-config probe.
+#   PKG_CONFIG         - the Makefile runs the sdl2 pkg-config query itself,
+#                        so it only has to be pointed at the AROS wrapper.
 #   TARGET             - metamake runs us with TARGET=ports-game-opentyrian as a
 #                        command-line variable, which MAKEOVERRIDES leaks into
 #                        this sub-make and would otherwise name the executable
@@ -47,9 +48,7 @@ OT_MAKE_OPTS := \
     VCS_IDREV=false \
     TYRIAN_DIR="PROGDIR:data" \
     CC="$(CC) $(TARGET_SYSROOT) $(CFLAGS)" \
-    SDL_CPPFLAGS="-I$(AROS_DEVELOPER)/include/SDL2" \
-    SDL_LDFLAGS="-L$(AROS_DEVELOPER)/lib" \
-    SDL_LDLIBS="-lSDL2"
+    PKG_CONFIG=$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
 
 #MM
 ports-game-opentyrian :

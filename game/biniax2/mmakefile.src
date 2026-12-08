@@ -26,7 +26,7 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Biniax2
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_UNUSED_VARIABLE) $(NOWARN_CHAR_SUBSCRIPTS) $(NOWARN_UNUSED_VALUE) $(NOWARN_SWITCH)
-USER_CFLAGS  := $(COMPILER_COMMON_CFLAGS) $(NOWARN_FLAGS) $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags)
+USER_CFLAGS   = $(COMPILER_COMMON_CFLAGS) $(NOWARN_FLAGS) $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl)
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES) -I$(PORTSDIR)/biniax2/biniax2-1.30 -I$(PORTSDIR)/biniax2/biniax2-1.30/desktop
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
@@ -41,9 +41,13 @@ FILES := \
     $(PORTSDIR)/biniax2/biniax2-1.30/desktop/cfg \
     $(PORTSDIR)/biniax2/biniax2-1.30/tut
 
+# Library list comes from the packages themselves: SDL_image brings png,
+# zlib and jpeg, SDL_mixer brings mikmod and the vorbis chain.
+BINIAX2_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_net SDL_image SDL_mixer))
+
 %build_prog mmake=ports-game-biniax2 progname=Biniax2 \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="SDL_net net SDL_image png jpeg SDL_mixer mikmod vorbisfile vorbis ogg SDL z"
+    uselibs="$(BINIAX2_LIBS)"
 
 %fetch mmake=ports-game-biniax2-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/biniax2/biniax2-1.30 \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \

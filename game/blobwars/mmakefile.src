@@ -174,13 +174,17 @@ MAPFILES  := $(addprefix $(PORTSDIR)/$(ARCHBASE)/$(ARCHBASE)-$(VERSION)/src/,$(M
 
 #############################################################################################################
 
+# Library list comes from the packages themselves rather than by hand.
+# SDL_ttf stdc++: no .pc supplies these, so they stay named here.
+BLOBWARS_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer SDL_image SDL_net freetype2)) SDL_ttf stdc++
+
 %build_prog mmake=ports-game-blobwars-bin progname=Blobwars \
     files= cxxfiles="$(GAMEFILES)" targetdir="$(TARGETDIR)" \
-    uselibs="SDL_mixer SDL_image SDL_ttf SDL_net net freetype2 mikmod vorbisfile vorbis ogg png jpeg SDL z stdc++"
+    uselibs="$(BLOBWARS_LIBS)"
 
 %build_prog mmake=ports-game-blobwars-map progname=Mapeditor \
     files= cxxfiles="$(MAPFILES)" targetdir="$(TARGETDIR)" \
-    uselibs="SDL_mixer SDL_image SDL_ttf SDL_net net freetype2 mikmod vorbisfile vorbis ogg png jpeg SDL z stdc++"
+    uselibs="$(BLOBWARS_LIBS)"
 
 #############################################################################################################
 

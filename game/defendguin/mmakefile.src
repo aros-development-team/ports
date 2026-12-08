@@ -28,16 +28,20 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Defendguin
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_MAYBE_UNINITIALIZED) $(NOWARN_UNINITIALIZED)
-USER_CFLAGS  := $(NOWARN_FLAGS)  $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags) \
+USER_CFLAGS   = $(NOWARN_FLAGS)  $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl) \
                 -DDATA_PREFIX=\"PROGDIR:data/\" -DJOY_YES
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
 FILES := $(PORTSDIR)/defendguin/$(ARCHBASE)/src/defendguin
 
+# Library list comes from the packages themselves: SDL_image brings png,
+# zlib and jpeg, SDL_mixer brings mikmod and the vorbis chain.
+DEFENDGUIN_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer))
+
 %build_prog mmake=ports-game-defendguin progname=Defendguin \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="SDL_mixer mikmod vorbisfile vorbis ogg SDL"
+    uselibs="$(DEFENDGUIN_LIBS)"
 
 %fetch mmake=ports-game-defendguin-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/defendguin \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \

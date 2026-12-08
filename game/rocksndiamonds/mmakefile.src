@@ -72,9 +72,13 @@ FILES := 		\
 	netserv
 FILES := $(addprefix $(PORTSDIR)/rocksndiamonds/$(ARCHBASE)/src/,$(FILES))
 
+# Library list comes from the packages themselves rather than by hand.
+# Its own game* archives stay first: they call into the providers.
+RND_LIBS = game game_sp game_em game_mm $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer SDL_net SDL_image))
+
 %build_prog mmake=ports-game-rocksndiamonds progname=Rocksndiamonds \
     files=$(FILES) targetdir=$(TARGETDIR) nix=yes \
-    uselibs="game game_sp game_em game_mm SDL_mixer SDL mikmod vorbisfile vorbis ogg SDL_net net SDL_image png jpeg"
+    uselibs="$(RND_LIBS)"
 
 ###################################################################################################
 

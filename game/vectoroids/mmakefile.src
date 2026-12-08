@@ -25,16 +25,20 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Vectoroids
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_UNUSED_VARIABLE)
-USER_CFLAGS  := $(NOWARN_FLAGS) $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags) \
+USER_CFLAGS   = $(NOWARN_FLAGS) $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl) \
                 -DDATA_PREFIX=\"PROGDIR:data/\" -DJOY_YES
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
 FILES := $(PORTSDIR)/vectoroids/$(ARCHBASE)/vectoroids
 
+# Library list comes from the packages themselves: SDL_image brings png,
+# zlib and jpeg, SDL_mixer brings mikmod and the vorbis chain.
+VECTOROIDS_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_image SDL_mixer))
+
 %build_prog mmake=ports-game-vectoroids progname=Vectoroids \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="SDL_mixer mikmod vorbisfile vorbis ogg SDL_image png jpeg SDL z"
+    uselibs="$(VECTOROIDS_LIBS)"
 
 %fetch mmake=ports-game-vectoroids-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/vectoroids \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \

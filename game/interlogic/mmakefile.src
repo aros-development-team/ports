@@ -16,7 +16,7 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Puzzle/InterLogic
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_MISLEADING_INDENTATION) $(NOWARN_DISCARDED_QUALIFIERS)
-USER_CFLAGS  := $(NOWARN_FLAGS) $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags)
+USER_CFLAGS   = $(NOWARN_FLAGS) $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl)
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
@@ -32,9 +32,13 @@ FILES := \
     $(PORTSDIR)/interlogic/interlogic/src/interlogic \
     $(PORTSDIR)/interlogic/interlogic/src/mainmenu
 
+# Library list comes from the packages themselves: SDL_image brings png,
+# zlib and jpeg, SDL_mixer brings mikmod and the vorbis chain.
+INTERLOGIC_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_image SDL_mixer))
+
 %build_prog mmake=ports-game-interlogic progname=InterLogic \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="SDL_image png jpeg SDL_mixer vorbisfile vorbis ogg SDL z"
+    uselibs="$(INTERLOGIC_LIBS)"
 
 %fetch mmake=ports-game-interlogic-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/interlogic \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz"

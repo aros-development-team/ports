@@ -240,9 +240,13 @@ CXXFILES := \
 
 CXXFILES := $(addprefix $(PORTSDIR)/hurrican/$(ARCHBASE)/src/,$(CXXFILES) $(SDL_CXXFILES) $(UNRAR_CFILES))
 
+# Library list comes from the packages themselves rather than by hand.
+# GL: no .pc supplies these, so they stay named here.
+HURRICAN_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer SDL_image libmodplug)) GL
+
 %build_prog mmake=ports-game-hurrican progname=Hurrican \
     files= cxxfiles=$(CXXFILES) targetdir=$(TARGETDIR) nix=yes \
-    uselibs="SDL_mixer mikmod modplug vorbisfile vorbis ogg SDL_image png z jpeg SDL GL"
+    uselibs="$(HURRICAN_LIBS)"
 
 
 ####################################################################################################

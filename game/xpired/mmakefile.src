@@ -28,17 +28,21 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Action/Xpired
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_CHAR_SUBSCRIPTS) $(NOWARN_UNUSED_VARIABLE) $(NOWARN_MISLEADING_INDENTATION) $(NOWARN_ENDIF_LABELS) $(NOWARN_FORMAT)
-USER_CFLAGS  := $(NOWARN_FLAGS) $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags) -DUNIX -DSHARE_PREFIX=\"PROGDIR:data\"
+USER_CFLAGS   = $(NOWARN_FLAGS) $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl) -DUNIX -DSHARE_PREFIX=\"PROGDIR:data\"
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
+# Library list comes from the packages themselves rather than by hand.
+XPIRED_EDIT_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_image SDL_gfx))
+XPIRED_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_image SDL_gfx SDL_mixer))
+
 %build_prog mmake=ports-game-xpiredbin progname=Xpired \
     files="$(PORTSDIR)/xpired/$(ARCHBASE)/src/xpired" targetdir=$(TARGETDIR) nix=yes \
-    uselibs="SDL_image SDL_gfx png jpeg SDL_mixer mikmod vorbisfile vorbis ogg SDL z"
+    uselibs="$(XPIRED_LIBS)"
 
 %build_prog mmake=ports-game-xpiredit progname=XpirEdit \
     files="$(PORTSDIR)/xpired/$(ARCHBASE)/src/xpiredit" targetdir=$(TARGETDIR) nix=yes \
-    uselibs="SDL_image SDL_gfx png jpeg SDL z"
+    uselibs="$(XPIRED_EDIT_LIBS)"
 
 %fetch mmake=ports-game-xpired-fetch archive=$(ARCHBASE)-linux_source destination=$(PORTSDIR)/xpired/$(ARCHBASE) \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \

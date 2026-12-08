@@ -25,16 +25,20 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/Action/MadBomber
 SDL_PREFIX   := $(AROS_DEVELOPER)
 
 NOWARN_FLAGS := $(NOWARN_SEQUENCE_POINT) $(NOWARN_UNUSED_VARIABLE)
-USER_CFLAGS  := $(NOWARN_FLAGS) $(shell $(SDL_PREFIX)/bin/sdl-config --prefix=$(SDL_PREFIX) --cflags) \
+USER_CFLAGS   = $(NOWARN_FLAGS) $(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --cflags sdl) \
                 -DDATA_PREFIX=\"PROGDIR:data/\"
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
 FILES := $(PORTSDIR)/madbomber/$(ARCHBASE)/madbomber
 
+# Library list comes from the packages themselves: SDL_image brings png,
+# zlib and jpeg, SDL_mixer brings mikmod and the vorbis chain.
+MADBOMBER_LIBS = $(patsubst -l%,%,$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_image SDL_mixer))
+
 %build_prog mmake=ports-game-madbomber progname=MadBomber \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="SDL_image png jpeg SDL_mixer mikmod vorbisfile vorbis ogg SDL z"
+    uselibs="$(MADBOMBER_LIBS)"
 
 %fetch mmake=ports-game-madbomber-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/madbomber \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \

@@ -23,7 +23,8 @@ IOQ3_BUILD   := $(GENDIR)/$(CURDIR)/build
 
 # SDL2: AROS ships no SDL2Config.cmake, and the AROS toolchain file leaves
 # CMAKE_FIND_ROOT_PATH_MODE_PACKAGE unset, so a bare find_package(SDL2) would
-# resolve the *host* SDL2 instead. cmake/aros-sdl2 supplies the target.
+# resolve the *host* SDL2 instead. cmake/aros-sdl2 supplies the target, built
+# from the target sdl2.pc.
 IOQ3_SDL2_DIR := $(SRCDIR)/$(CURDIR)/cmake/aros-sdl2
 
 # UNIX=1 is a CMake variable, not a define: ioq3 gates its whole platform layer
@@ -49,8 +50,6 @@ IOQ3_OPTIONS := \
     -DUNIX=1 \
     -DCMAKE_C_STANDARD_LIBRARIES="-lnet $(TARGET_C_LIBS)" \
     -DSDL2_DIR=$(IOQ3_SDL2_DIR) \
-    -DAROS_SDL2_INCLUDE_DIR=$(AROS_DEVELOPER)/include/SDL2 \
-    -DAROS_SDL2_LIBRARY=$(AROS_DEVELOPER)/lib/libSDL2.a \
     -DUSE_INTERNAL_SDL=OFF \
     -DUSE_RENDERER_DLOPEN=OFF \
     -DBUILD_RENDERER_GL1=ON \
@@ -67,7 +66,11 @@ IOQ3_OPTIONS := \
 #MM
 ports-game-ioq3 :
 	$(MKDIR) $(IOQ3_BUILD)
-	cmake -S $(IOQ3_SRCDIR) -B $(IOQ3_BUILD) $(IOQ3_OPTIONS)
+	@# This port drives cmake itself rather than through %build_with_cmake,
+	@# so it has to name the AROS pkg-config: the wrapper exports the
+	@# sysroot and the pkgconfig dir, and answers for a static link.
+	PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config" \
+	    cmake -S $(IOQ3_SRCDIR) -B $(IOQ3_BUILD) $(IOQ3_OPTIONS)
 	cmake --build $(IOQ3_BUILD)
 	$(MKDIR) $(TARGETDIR)
 	@# set_output_dirs() puts binaries in <build>/$(CMAKE_BUILD_TYPE).

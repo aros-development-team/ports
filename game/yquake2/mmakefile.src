@@ -19,6 +19,13 @@ TARGETDIR    := $(AROS_CONTRIB)/Games/FPS/Quake2
 
 YQUAKE2_SRCDIR := $(PORTSDIR)/yquake2/$(ARCHBASE)
 
+# SDL2's compiler and linker flags come from the target sdl2.pc. Its --libs
+# names -lGL next to -lSDL2, which the gl1 renderer needs for its own gl*()
+# calls. Defined here so the := assignments below see a value.
+AROS_PKGCONFIG      := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+YQUAKE2_SDL2_CFLAGS := $(shell $(AROS_PKGCONFIG) --cflags sdl2)
+YQUAKE2_SDL2_LIBS   := $(shell $(AROS_PKGCONFIG) --libs-only-l sdl2)
+
 # yquake2 is designed around dlopen (quake2 + ref_gl1.so + game.so);
 # elf.library dlopen isn't available on this AROS, so everything is
 # STATIC-linked into one `quake2` binary (-DYQ2_STATIC_LINK). gl1 =
@@ -39,15 +46,15 @@ YQUAKE2_MAKE_OPTS := \
     INCLUDE="" \
     LDFLAGS="" \
     LDLIBS="-lm" \
-    SDLCFLAGS="-I$(AROS_DEVELOPER)/include/SDL2" \
-    SDLLDFLAGS="-lSDL2"
+    SDLCFLAGS="$(YQUAKE2_SDL2_CFLAGS)" \
+    SDLLDFLAGS="$(YQUAKE2_SDL2_LIBS)"
 
 # Static link: all objects, dropping the game's and renderer's duplicate
-# copies of the shared helpers (shared/flash/rand/hunk — identical code)
+# copies of the shared helpers (shared/flash/rand/hunk - identical code)
 # so only the client's survive. --allow-multiple-definition mops up the
 # remaining benign dups (stb_image, md4, AROS startup).
-YQUAKE2_LIBS := -lSDL2 -lGL -lnet -lstdc -lautoinit -lamiga -larossupport \
-    -laros -lstdc -lm
+YQUAKE2_LIBS := $(YQUAKE2_SDL2_LIBS) -lnet -lstdc -lautoinit -lamiga \
+    -larossupport -laros -lstdc -lm
 
 # arm32 needs the EABI helpers and an explicit FPU; aarch64 has neither.
 YQUAKE2_LDARCH_arm := -marm -mfloat-abi=hard -march=armv7-a+fp -mfpu=neon-vfpv4
@@ -71,7 +78,7 @@ ports-game-yquake2 :
 	@touch $(YQUAKE2_ARCHSTAMP)
 	@# Build all objects. The stock game/ref_gl1/client targets also try to
 	@# link .so/exe (fails on AROS: no -shared/collect via that path), so
-	@# ignore the link step — the objects are produced before it.
+	@# ignore the link step - the objects are produced before it.
 	-$(MAKE) -k -C $(YQUAKE2_SRCDIR) $(YQUAKE2_MAKE_OPTS) game ref_gl1 client
 	@echo "===> static-linking quake2 (AROS)"
 	@# aros_netstub.c (BSD resolver/inet helpers missing from libnet) is

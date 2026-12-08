@@ -31,7 +31,9 @@ USER_CPPFLAGS := \
 	-DCPU_6502_STATIC \
 	-DCPU_6502_USE_LOCAL_HEADER \
 	-DCPU_6502_DEPENDENCIES_H=\"6502types.h\"
-USER_INCLUDES := -I$(AROS_INCLUDES)/lua -I$(AROS_CONTRIB_INCLUDES) -iquote $(GENDIR)/$(CURDIR) -iquote $(GENDIR)/$(CURDIR)/3rdparty/6502/API/emulation/CPU -iquote $(PORTSDIR)/grafx2/$(ARCHBASE)/src
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+
+USER_INCLUDES := $(shell $(AROS_PKGCONFIG) --cflags-only-I lua) -I$(AROS_CONTRIB_INCLUDES) -iquote $(GENDIR)/$(CURDIR) -iquote $(GENDIR)/$(CURDIR)/3rdparty/6502/API/emulation/CPU -iquote $(PORTSDIR)/grafx2/$(ARCHBASE)/src
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
 FILES := \
@@ -111,9 +113,15 @@ FILES := \
 FILES := $(addprefix $(PORTSDIR)/grafx2/$(ARCHBASE)/src/,$(FILES))
 GENFILES := $(GENDIR)/$(CURDIR)/version $(GENDIR)/$(CURDIR)/6502 $(GENDIR)/$(CURDIR)/recoil
 
+# c64formats.c calls uncompress() and zError() directly, so zlib is asked for
+# in its own right and not just as libpng's. jpeg was in this list although
+# nothing in the port refers to it: JPEG only ever arrived through SDL_image,
+# and neither USE_SDL nor USE_SDL2 is defined here.
+GRAFX2_LIBS = $(patsubst -l%,%,$(shell $(AROS_PKGCONFIG) --libs-only-l lua libpng zlib freetype2))
+
 %build_prog mmake=ports-graphics-grafx2 progname=GrafX2 \
     files="$(FILES) $(GENFILES)" targetdir=$(TARGETDIR) \
-    uselibs="lua png jpeg z freetype2"
+    uselibs="$(GRAFX2_LIBS)"
 
 # Generated source files
 $(GENDIR)/$(CURDIR)/version.c : | $(GENDIR)/$(CURDIR)

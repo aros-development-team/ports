@@ -64,9 +64,15 @@ FILES := \
 
 FILES := $(addprefix $(PORTSDIR)/zuneview/$(ARCHBASE)/ZuneView/src/,$(FILES))
 
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+# Picture_IO.c writes both formats itself, calling the two libraries
+# directly; it has no zlib call of its own. MUI has no pkg-config file, so it
+# stays named here.
+ZUNEVIEW_LIBS = $(patsubst -l%,%,$(shell $(AROS_PKGCONFIG) --libs-only-l libjpeg libpng))
+
 %build_prog mmake=ports-graphics-zuneview progname=ZuneView \
     files=$(FILES) targetdir=$(TARGETDIR) \
-    uselibs="jpeg png mui"
+    uselibs="$(ZUNEVIEW_LIBS) mui"
 
 %fetch mmake=ports-graphics-zuneview-fetch archive=$(ARCHBASE) destination=$(PORTSDIR)/zuneview/$(ARCHBASE) \
     location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="zip" \

@@ -60,11 +60,8 @@ OTTD_BUILD     := $(GENDIR)/$(CURDIR)/build
 
 # MIDI music. AROS has no fork() for extmidi and no fluidsynth port, so the
 # src/music/sdlmixer_m.cpp driver drives SDL2_mixer's built-in timidity
-# instead. Listed in link order: the static libSDL2_mixer.a has the mod and
-# vorbis decoders compiled in, so their libraries must follow it. Semicolons
-# because cmake has to see this as a list, not as one filename.
-OTTD_MIXER_LIB_DIR   := $(AROS_DEVELOPER)/lib
-OTTD_SDL2_MIXER_LIBS := $(OTTD_MIXER_LIB_DIR)/libSDL2_mixer.a;$(OTTD_MIXER_LIB_DIR)/libmikmod.a;$(OTTD_MIXER_LIB_DIR)/libvorbisfile.a;$(OTTD_MIXER_LIB_DIR)/libvorbis.a;$(OTTD_MIXER_LIB_DIR)/libogg.a
+# instead. CMakeLists.txt asks pkg-config for SDL2_mixer and gets the
+# decoders it was built with along with it.
 
 # Every dependency is pinned explicitly for the same reason: anything left to
 # find_package() may escape the sysroot. What AROS lacks is disabled outright -
@@ -79,8 +76,6 @@ OTTD_OPTIONS := \
     -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
     -DCMAKE_CXX_FLAGS="-DBSDSOCKET_NOLIBDEFINES" \
     -DCMAKE_CXX_STANDARD_LIBRARIES="-lnet $(TARGET_C_LIBS)" \
-    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
-    -DAROS_SDL2_MIXER_LIBRARIES="$(OTTD_SDL2_MIXER_LIBS)" \
     -DZLIB_LIBRARY=$(AROS_DEVELOPER)/lib/libz.a \
     -DZLIB_INCLUDE_DIR=$(AROS_DEVELOPER)/include \
     -DLIBLZMA_LIBRARY=$(AROS_DEVELOPER)/lib/liblzma.a \
@@ -111,7 +106,11 @@ ports-game-openttd :
 	cmake --build $(OTTD_HOSTBUILD)
 	@echo "===> building OpenTTD for AROS"
 	$(MKDIR) $(OTTD_BUILD)
-	cmake -S $(OTTD_SRCDIR) -B $(OTTD_BUILD) $(OTTD_OPTIONS)
+	@# This port drives cmake itself rather than through %build_with_cmake,
+	@# so it has to name the AROS pkg-config: the wrapper exports the
+	@# sysroot and the pkgconfig dir, and answers for a static link.
+	PKG_CONFIG="$(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config" \
+	    cmake -S $(OTTD_SRCDIR) -B $(OTTD_BUILD) $(OTTD_OPTIONS)
 	@# Named targets rather than "all": openttd_test needs sigaltstack(), which
 	@# AROS lacks, and a target test binary could not run on the build host
 	@# anyway. The three data targets are not dependencies of openttd, so they

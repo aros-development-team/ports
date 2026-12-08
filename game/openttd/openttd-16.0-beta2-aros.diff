@@ -27,15 +27,19 @@ index c8212806d1..42e001e85c 100644
  endif()
  
  if(NOT EMSCRIPTEN)
-@@ -323,6 +330,12 @@ endif()
+@@ -323,6 +330,16 @@ endif()
  
  if(NOT OPTION_DEDICATED)
      link_package(Fluidsynth)
-+    # Before SDL2, so the static libSDL2_mixer.a precedes its dependencies in
-+    # the link line. SDL_mixer.h sits in the same include dir as SDL.h, which
-+    # SDL2::SDL2 already supplies.
-+    if(AROS AND AROS_SDL2_MIXER_LIBRARIES)
-+        target_link_libraries(openttd_lib ${AROS_SDL2_MIXER_LIBRARIES})
++    # SDL2_mixer and the decoders built into it are named by its own
++    # pkg-config file, so there is no list here to keep in step with it.
++    # The query cannot leave the sysroot: PKG_CONFIG_LIBDIR names only
++    # the AROS one. Before SDL2, so the static libSDL2_mixer.a precedes
++    # its dependencies in the link line.
++    if(AROS)
++        find_package(PkgConfig REQUIRED)
++        pkg_check_modules(AROS_SDL2_MIXER REQUIRED IMPORTED_TARGET SDL2_mixer)
++        target_link_libraries(openttd_lib PkgConfig::AROS_SDL2_MIXER)
 +    endif()
      link_package(SDL2 TARGET SDL2::SDL2)
      link_package(Allegro)

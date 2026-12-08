@@ -28,17 +28,10 @@ NOWARN_FLAGS := $(NOWARN_STRINGOP_OVERFLOW)
 USER_CFLAGS   := $(COMPILER_COMMON_CFLAGS) $(NOWARN_FLAGS)
 USER_CPPFLAGS := -D_GNU_SOURCE
 
-#
-# -logg is listed explicitly: configure finds vorbis without it, and these
-# are static libraries, so vorbis's ogg references are not resolved
-# transitively. LIBS lands at the end of the link line, after -lvorbis.
-#
 EXTRAOPTIONS  := \
         --with-sdl2=no \
         --with-sdlmixer=yes \
-        FREETYPE_CFLAGS='-I$(AROS_INCLUDES)/freetype' \
-        FREETYPE_LIBS='-lfreetype2' \
-        LIBS='-lcrypto -lnet -lbz2 -lz -logg'
+        LIBS='-lcrypto -lnet -lbz2 -lz'
 
 %fetch_and_build mmake=ports-game-naev prefix=$(TARGETDIR) \
         package=$(PACKAGE) version=$(VERSION) suffixes="tar.bz2" \

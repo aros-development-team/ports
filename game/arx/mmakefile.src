@@ -36,10 +36,37 @@ USER_CXXFLAGS := -std=gnu++14 -DBOOST_HAS_GETTIMEOFDAY $(NOWARN_FLAGS) -I$(AROS_
 #USER_INCLUDES :=  -I$(AROS_CONTRIB_INCLUDES)
 #USER_LDFLAGS  :=-L$(AROS_CONTRIB_LIB)
 
+# AROS's CMake platform defines no system search prefixes, so the find modules
+# are told what to use. For the SDK libraries that ship a pkg-config file the
+# values come from it: a find module's library cache entry has to name
+# libraries rather than carry a link line, so the -l names are turned back
+# into archive paths, and an entry that holds one directory is given the
+# directory of the module's include path that holds the header the module
+# looks for.
+#
+# FREETYPE_LIBRARY names the library itself only - Arx reads freetype2's own
+# pkg-config file to decide what else a static FreeType needs, and skips the
+# FreeType entry in that list as the library it already links.
+#
+# glew, OpenGL, GLM and Boost have no pkg-config file in the SDK and keep the
+# paths named here.
+AROS_PKGCONFIG := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+aros_pc_archives = $(shell $(AROS_PKGCONFIG) --libs-only-l $(1) | \
+    $(SED) -e 's#-l\([^ ]*\)#$(AROS_LIB)/lib\1.a#g' -e 's#  *#;#g' -e 's#;*$$##')
+aros_pc_archive = $(firstword $(subst ;, ,$(call aros_pc_archives,$(1))))
+aros_pc_incdirs = $(shell $(AROS_PKGCONFIG) --cflags-only-I $(1) | \
+    $(SED) -e 's#-I##g' -e 's#  *#;#g' -e 's#;*$$##')
+aros_pc_incdir = $(patsubst %/,%,$(dir $(firstword \
+    $(wildcard $(addsuffix /$(2),$(subst ;, ,$(call aros_pc_incdirs,$(1))))))))
+
+# The install directories are relative to the prefix, which already names the
+# target directory, so each is "." and everything lands beside the executable
+# - which is where arx looks for its data on AROS. Naming them absolutely
+# instead takes them outside the staged install and past the prefix entirely.
 ARX_OPTIONS   := \
-    -DCMAKE_INSTALL_BINDIR=$(TARGETDIR) \
-    -DCMAKE_INSTALL_DATAROOTDIR=$(TARGETDIR) \
-    -DINSTALL_DATADIR=$(TARGETDIR) \
+    -DCMAKE_INSTALL_BINDIR=. \
+    -DCMAKE_INSTALL_DATAROOTDIR=. \
+    -DINSTALL_DATADIR=. \
     -DCMAKE_BUILD_TYPE=Release \
     -DUSE_STATIC_LIBS:BOOL=ON \
     -DBUILD_CRASHREPORTER:BOOL=OFF \
@@ -49,19 +76,19 @@ ARX_OPTIONS   := \
     -DWITH_SDL=2 \
     -DWITH_OPENGL=glew \
     -DBUILD_TOOLS:BOOL=OFF \
-    -DSCRIPTDIR=$(TARGETDIR) \
-    -DFREETYPE_LIBRARY=$(AROS_LIB)/libfreetype2.a \
-    -DFREETYPE_INCLUDE_DIRS=$(AROS_INCLUDES)/freetype \
-    -DPNG_LIBRARY=$(AROS_LIB)/libpng.a \
-    -DPNG_PNG_INCLUDE_DIR=$(AROS_INCLUDES) \
-    -DZLIB_LIBRARY=$(AROS_LIB)/libz.a \
-    -DZLIB_INCLUDE_DIR=$(AROS_INCLUDES) \
-    -DOPENAL_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
-    -DOPENAL_LIBRARY=$(AROS_LIB)/libopenal.a \
-    -DOPENAL_EFX_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
+    -DSCRIPTDIR=. \
+    -DFREETYPE_LIBRARY=$(call aros_pc_archive,freetype2) \
+    -DFREETYPE_INCLUDE_DIRS="$(call aros_pc_incdirs,freetype2)" \
+    -DPNG_LIBRARY=$(call aros_pc_archive,libpng) \
+    -DPNG_PNG_INCLUDE_DIR=$(call aros_pc_incdir,libpng,png.h) \
+    -DZLIB_LIBRARY=$(call aros_pc_archive,zlib) \
+    -DZLIB_INCLUDE_DIR=$(call aros_pc_incdir,zlib,zlib.h) \
+    -DOPENAL_INCLUDE_DIR=$(call aros_pc_incdir,openal,al.h) \
+    -DOPENAL_LIBRARY=$(call aros_pc_archive,openal) \
+    -DOPENAL_EFX_INCLUDE_DIR=$(call aros_pc_incdir,openal,efx.h) \
     -DGLM_ROOT_DIR=$(AROS_INCLUDES) \
-    -DSDL2_LIBRARY=$(AROS_LIB)/libSDL2.a \
-    -DSDL2_INCLUDE_DIR=$(AROS_INCLUDES)/SDL2 \
+    -DSDL2_LIBRARY=$(call aros_pc_archive,sdl2) \
+    -DSDL2_INCLUDE_DIR=$(call aros_pc_incdir,sdl2,SDL.h) \
     -DOPENGL_INCLUDE_DIR=$(AROS_INCLUDES)/GL \
     -DOPENGL_gl_LIBRARY=$(AROS_LIB)/libGL.a \
     -DGLEW_INCLUDE_DIR=$(AROS_INCLUDES)/GL \

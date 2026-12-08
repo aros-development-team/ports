@@ -206,8 +206,6 @@ ports-game-unvanquished-cbsepython : $(UNV_CBSEPYTHON)
 ####################################################################################################
 # the engine and the game logic
 
-# What the static libcurl needs at link time (it is found through FindCURL,
-# which knows nothing of its dependencies).
 # libwebp as the WebP datatype builds it (workbench/classes/datatypes/webp):
 # the decoder is what FindWebP is given, the rest follows at the end of the
 # link line.
@@ -216,9 +214,34 @@ UNV_WEBPGENDIR  := $(GENDIR)/workbench/classes/datatypes/webp/lib
 UNV_WEBPINCDIR  := $(PORTSDIR)/libwebp/libwebp-1.6.0/src
 UNV_WEBPDEPS    := $(UNV_WEBPGENDIR)/libwebpdsp.a $(UNV_WEBPGENDIR)/libwebputils.a
 
-UNV_CURLDEPS    := $(AROS_LIB)/libssl.a $(AROS_LIB)/libcrypto.a \
-    $(AROS_LIB)/libbrotlidec.a $(AROS_LIB)/libbrotlicommon.a \
-    $(AROS_LIB)/libzstd.a $(AROS_LIB)/libz.a -lpthread
+# The SDK libraries that ship a pkg-config file are described by it rather
+# than named here. A find module's library cache entry has to name libraries
+# rather than carry a link line, so the -l names are turned back into archive
+# paths; an entry that holds one directory is given the directory of the
+# module's include path that holds the header the module looks for.
+AROS_PKGCONFIG  := $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config
+aros_pc_archives = $(shell $(AROS_PKGCONFIG) --libs-only-l $(1) | \
+    $(SED) -e 's#-l\([^ ]*\)#$(AROS_LIB)/lib\1.a#g' -e 's#  *#;#g' -e 's#;*$$##')
+aros_pc_archive = $(firstword $(subst ;, ,$(call aros_pc_archives,$(1))))
+aros_pc_incdirs = $(shell $(AROS_PKGCONFIG) --cflags-only-I $(1) | \
+    $(SED) -e 's#-I##g' -e 's#  *#;#g' -e 's#;*$$##')
+aros_pc_incdir = $(patsubst %/,%,$(dir $(firstword \
+    $(wildcard $(addsuffix /$(2),$(subst ;, ,$(call aros_pc_incdirs,$(1))))))))
+
+# What the static libcurl needs at link time: it is found through FindCURL,
+# which names the library alone and knows nothing of its dependencies, so
+# libcurl.pc is asked for the closure. Two things differ from what it says:
+#
+#   * the socket stub libraries it names are left out. The engine does not
+#     need them and must not have them: it defines in6addr_any itself, and
+#     the copy in libnet.a makes the link fail over the duplicate.
+#
+#   * pthread is named here as well. libcurl.a refers to pthread entry points
+#     no other library of the closure defines, so the link must not depend on
+#     whether that one library is in the file.
+UNV_CURLSTUBS   := -lmiami -lnet
+UNV_CURLDEPS    := -L$(AROS_LIB) $(filter-out $(UNV_CURLSTUBS), \
+    $(shell $(AROS_PKGCONFIG) --libs-only-l libcurl)) -lpthread
 
 # USE_EXTERNAL_DEPS: upstream's prebuilt libraries and Native Client tools.
 # The Lua of the SDK is too old, hence the one that comes with the game.
@@ -227,7 +250,6 @@ UNV_OPTIONS     := \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
-    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
     -DCMAKE_PREFIX_PATH=$(AROS_DEVELOPER) \
     -DUSE_EXTERNAL_DEPS=OFF \
     -DBUILD_CLIENT=ON \
@@ -243,10 +265,10 @@ UNV_OPTIONS     := \
     -DUSE_PRECOMPILED_HEADER=OFF \
     -DCMAKE_DISABLE_FIND_PACKAGE_Lua=ON \
     -DCBSE_PYTHON_PATH=$(UNV_CBSEPYTHON) \
-    -DFREETYPE_LIBRARY=$(AROS_LIB)/libfreetype2.a \
-    -DFREETYPE_INCLUDE_DIRS=$(AROS_INCLUDES)/freetype \
-    -DOPENAL_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
-    -DOPENAL_LIBRARY=$(AROS_LIB)/libopenal.a \
+    -DFREETYPE_LIBRARY="$(call aros_pc_archives,freetype2)" \
+    -DFREETYPE_INCLUDE_DIRS="$(call aros_pc_incdirs,freetype2)" \
+    -DOPENAL_INCLUDE_DIR=$(call aros_pc_incdir,openal,al.h) \
+    -DOPENAL_LIBRARY=$(call aros_pc_archive,openal) \
     -DOPENGL_INCLUDE_DIR=$(AROS_INCLUDES) \
     -DOPENGL_gl_LIBRARY=$(AROS_LIB)/libGL.a \
     -DGLEW_INCLUDE_DIR=$(AROS_INCLUDES) \

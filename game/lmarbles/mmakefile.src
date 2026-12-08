@@ -4,7 +4,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM- ports-game : ports-game-lmarbles
 
-#MM- ports-game-lmarbles : contrib-sdl
+#MM- ports-game-lmarbles : contrib-sdl contrib-sdl-sdl-mixer
 
 PACKAGE      := lmarbles
 VERSION      := 1.0.8
@@ -14,7 +14,7 @@ REPOSITORIES := sf://lgames
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
 USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
 
-LMARBLES_EXTRAOPTS= -datarootdir='$$(PROGDIR)share' LIBS='-lmikmod -lvorbisfile -lvorbis -logg'
+LMARBLES_EXTRAOPTS= -datarootdir='$$(PROGDIR)share' LIBS='$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer)'
 
 %fetch_and_build mmake=ports-game-lmarbles prefix=$(TARGETDIR) \
     package=$(PACKAGE) version=$(VERSION) suffixes="tar.gz" \

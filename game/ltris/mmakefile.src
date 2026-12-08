@@ -4,7 +4,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM- ports-game : ports-game-ltris
 
-#MM- ports-game-ltris : contrib-sdl
+#MM- ports-game-ltris : contrib-sdl contrib-sdl-sdl-mixer
 
 PACKAGE      := ltris
 VERSION      := 1.0.19
@@ -19,7 +19,7 @@ USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
     package=$(PACKAGE) version=$(VERSION) suffixes="tar.gz" \
     patch=yes package_repo=$(REPOSITORIES) nix=yes nix_dir_layout=no \
     install_target= postinstall=ports-game-ltris-install \
-    extraoptions="--datarootdir='$$(PROGDIR)share' LIBS='-lmikmod -lvorbisfile -lvorbis -logg'" 
+    extraoptions="--datarootdir='$$(PROGDIR)share' LIBS='$(shell $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config --libs-only-l SDL_mixer)'" 
 
 #MM- ports-game-ltris-install : \
 #MM     ports-game-ltris-install-bin \

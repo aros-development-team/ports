@@ -5,6 +5,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM- ports-game : ports-game-pushover
 
 #MM- ports-game-pushover : \
+#MM     linklibs \
 #MM     contrib-sdl \
 #MM     contrib-sdl-sdl-mixer \
 #MM     contrib-sdl-sdl-ttf \
@@ -24,12 +25,26 @@ REPOSITORIES = http://distcache.freebsd.org/ports-distfiles \
  http://prdownloads.sourceforge.net/portableapps/Source/Pushover \
  https://sourceforge.net/projects/portableapps/files/Source/Pushover
 USER_INCLUDES:= -I$(AROS_CONTRIB_INCLUDES)
-USER_LDFLAGS := -L$(AROS_CONTRIB_LIB)
+# The game is C++ and throws; -static-libstdc++ keeps it from wanting a shared
+# one. Neither is anything the packages it uses have to say.
+USER_CXXFLAGS:= $(CFLAGS_EXCEPTIONS)
+USER_LDFLAGS := -L$(AROS_CONTRIB_LIB) -static-libstdc++
 
+# configure asks pkg-config for zlib, libpng, sdl, SDL_mixer, SDL_ttf and lua
+# and gets the decoder and font chains with them, so DEPS_CFLAGS and DEPS_LIBS
+# are not set here: given either, PKG_CHECK_MODULES takes the answer as read
+# and never runs the query.
+#
+# screen.h includes <libintl.h> whatever the state of NLS, and GNU libintl.h
+# redirects gettext() to libintl_gettext() whether or not the package asked
+# for translations, so libintl is linked even though the build is configured
+# --disable-nls; libintl.a in turn is the only thing here that calls iconv.
+# Neither has a pkg-config file of its own, and LIBS is where configure puts
+# libraries at the end of the link line.
 %fetch_and_build mmake=ports-game-pushover prefix=$(TARGETDIR) \
     package=$(PACKAGE) version=$(VERSION) suffixes="tar.gz" \
     patch=yes package_repo=$(REPOSITORIES) nix=yes nix_dir_layout=no \
-    extraoptions="--datarootdir='$$(PROGDIR)/share' --program-transform-name='s/.*/Pushover/' DEPS_CFLAGS='-fexceptions -I$(AROS_DEVELOPER)/include/SDL -I$(AROS_DEVELOPER)/include/lua' DEPS_LIBS='-static-libstdc++ -lSDL_mixer -lmikmod -lvorbisfile -lvorbis -logg -lpng -llua -lfreetype2 -lintl -liconv -lz -lSDL'"
+    extraoptions="--datarootdir='$$(PROGDIR)/share' --program-transform-name='s/.*/Pushover/' LIBS='-lintl -liconv'"
 
 #MM
 ports-game-pushover-clean :

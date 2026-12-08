@@ -382,7 +382,26 @@ diff -ruN endless-sky-0.11.4/source/image/ImageBuffer.cpp endless-sky-0.11.4.aro
 diff -ruN endless-sky-0.11.4/source/main.cpp endless-sky-0.11.4.aros/source/main.cpp
 --- endless-sky-0.11.4/source/main.cpp	2026-10-31 17:06:56.000000000 +0000
 +++ endless-sky-0.11.4.aros/source/main.cpp	2026-12-04 14:54:38.664557610 +0000
-@@ -551,6 +551,11 @@
+@@ -96,6 +96,18 @@
+ // Entry point for the EndlessSky executable
+ int main(int argc, char *argv[])
+ {
++#ifdef __AROS__
++	// A program started from Workbench gets argc 0 and its startup message
++	// in place of the argument vector. The code below walks argv up to its
++	// null terminator, so it is given an empty vector instead.
++	static char arosName[] = "endless-sky";
++	static char *arosArgv[] = {arosName, nullptr};
++	if(!argc)
++	{
++		argc = 1;
++		argv = arosArgv;
++	}
++#endif
+ #ifdef _WIN32
+ 	WinVersion::Init();
+ 	// Handle command-line arguments
+@@ -551,6 +563,11 @@
  					static mach_msg_type_number_t infoSize = MACH_TASK_BASIC_INFO_COUNT;
  					task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &infoSize);
  					virtualMemoryUse = info.virtual_size;

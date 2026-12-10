@@ -135,6 +135,19 @@ index 960f844e..4ac18516 100644
  //================================================================= LINUX ===
  
  #if defined(__linux__) || defined(__FreeBSD_kernel__) || defined(__GNU__)
+diff --git a/code/qcommon/vm_x86.c b/code/qcommon/vm_x86.c
+--- a/code/qcommon/vm_x86.c
++++ b/code/qcommon/vm_x86.c
+@@ -21,7 +21,8 @@
+ */
+ // vm_x86.c -- load time compiler and execution environment for x86
+ 
+-#if defined (__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
++/* AROS runs game code through the interpreter (see q_platform.h) */
++#if (defined (__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)) && !defined(__AROS__)
+ 
+ #include "vm_local.h"
+ 
 diff --git a/code/sys/con_tty.c b/code/sys/con_tty.c
 index d780f55c..da476964 100644
 --- a/code/sys/con_tty.c

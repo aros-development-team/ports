@@ -1,0 +1,7 @@
+Licence of llama.cpp:
+MIT License, Copyright (c) 2023-2026 The ggml authors
+
+The source archive carries the licences of the code it bundles (ggml, cpp-httplib, nlohmann/json, miniaudio,
+stb, and others) in its LICENSE file and licenses/ directory.
+
+Origin: https://github.com/ggml-org/llama.cpp

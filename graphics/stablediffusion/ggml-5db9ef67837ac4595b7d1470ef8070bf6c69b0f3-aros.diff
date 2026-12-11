@@ -1,0 +1,950 @@
+diff --git a/src/ggml-backend-dl.cpp b/src/ggml-backend-dl.cpp
+index a65cf00..45ed871 100644
+--- a/src/ggml-backend-dl.cpp
++++ b/src/ggml-backend-dl.cpp
+@@ -29,6 +29,21 @@ const char * dl_error() {
+     return "";
+ }
+ 
++#elif defined(__AROS__)
++
++// backends are linked statically
++dl_handle * dl_load_library(const fs::path &) {
++    return nullptr;
++}
++
++void * dl_get_sym(dl_handle *, const char *) {
++    return nullptr;
++}
++
++const char * dl_error() {
++    return "dynamic loading is not supported";
++}
++
+ #else
+ 
+ dl_handle * dl_load_library(const fs::path & path) {
+diff --git a/src/ggml-backend-dl.h b/src/ggml-backend-dl.h
+index f74b7c9..a01cc3d 100644
+--- a/src/ggml-backend-dl.h
++++ b/src/ggml-backend-dl.h
+@@ -7,6 +7,8 @@
+ #   endif
+ #   include <windows.h>
+ #   include <winevt.h>
++#elif defined(__AROS__)
++#    include <unistd.h>
+ #else
+ #    include <dlfcn.h>
+ #    include <unistd.h>
+@@ -31,7 +33,11 @@ using dl_handle = void;
+ 
+ struct dl_handle_deleter {
+     void operator()(void * handle) {
++#ifdef __AROS__
++        (void) handle;
++#else
+         dlclose(handle);
++#endif
+     }
+ };
+ 
+diff --git a/src/ggml-backend-reg.cpp b/src/ggml-backend-reg.cpp
+index c3bc926..47abe6d 100644
+--- a/src/ggml-backend-reg.cpp
++++ b/src/ggml-backend-reg.cpp
+@@ -20,6 +20,8 @@
+ #elif defined(__APPLE__)
+ #    include <mach-o/dyld.h>
+ #    include <dlfcn.h>
++#elif defined(__AROS__)
++#    include <unistd.h>
+ #else
+ #    include <dlfcn.h>
+ #    include <unistd.h>
+@@ -569,6 +571,11 @@ void ggml_backend_load_all() {
+ }
+ 
+ void ggml_backend_load_all_from_path(const char * dir_path) {
++#ifdef __AROS__
++    // backends are linked statically
++    GGML_UNUSED(dir_path);
++    return;
++#endif
+ #ifdef NDEBUG
+     bool silent = true;
+ #else
+diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
+index debe312..285beb8 100644
+--- a/src/ggml-cpu/ggml-cpu.c
++++ b/src/ggml-cpu/ggml-cpu.c
+@@ -101,6 +101,26 @@ struct ggml_riscv_arch_features_type {
+ } ggml_riscv_arch_features = { 0 };
+ #endif
+ 
++#if defined(__AROS__)
++// kprintf goes directly to the serial kernel console — no DOS buffering, safe from any task.
++#include <aros/debug.h>
++#include <aros/config.h>
++#include <proto/exec.h>
++#include <proto/dos.h>
++#include <dos/dostags.h>
++#define __KERNEL_NOLIBBASE__
++#include <proto/kernel.h>
++#include <proto/task.h>
++#include <resources/task.h>
++#include <exec/semaphores.h>
++// Set once by the process that makes a thread pool (GGML_AROS_SMP_TRACE=1, GGML_AROS_NO_AFFINITY=1);
++// the worker tasks are plain Exec tasks and must not read DOS variables.
++static int ggml_aros_trace_on;
++static int ggml_aros_affinity_on = 1;
++// Convenience: prefix all kprintf calls so they're easy to grep in the serial log.
++#define GGML_KPF(fmt, ...) do { if (ggml_aros_trace_on) kprintf("[ggml-smp] " fmt, ##__VA_ARGS__); } while (0)
++#endif
++
+ #if defined(_WIN32)
+ 
+ #define WIN32_LEAN_AND_MEAN
+@@ -204,8 +224,6 @@ typedef void * thread_ret_t;
+ 
+ #endif
+ 
+-typedef pthread_t ggml_thread_t;
+-
+ #define GGML_THREADPOOL_N_THREADS_MASK (0xffffU)
+ #define GGML_THREADPOOL_N_THREADS_BITS (16)
+ 
+@@ -432,9 +450,125 @@ const struct ggml_type_traits_cpu * ggml_get_type_traits_cpu(enum ggml_type type
+ // Threading defs
+ //
+ 
+-typedef pthread_t          ggml_thread_t;
++/* AROS keeps SMP scheduling/tasking in Exec; do not use pthread backend. */
++#if defined(__AROS__)
++typedef struct Task * ggml_thread_t;
+ 
+-#if defined(_WIN32)
++// Workers are processes, not bare tasks: the compute code calls the C library (getenv, stdio), which needs one.
++static thread_ret_t (*ggml_aros_thread_func)(void *);
++
++static void ggml_aros_thread_entry(void) {
++    void * arg = FindTask(NULL)->tc_UserData;
++    if (ggml_aros_thread_func != NULL) {
++        (void) ggml_aros_thread_func(arg);
++    }
++}
++
++// The CPUs named in mask (index = CPU number) as a kernel CPU mask, or TASKAFFINITY_ANY when it names none of
++// the system's CPUs or affinity is switched off. NULL: out of memory.
++static APTR ggml_aros_cpu_mask(const bool * mask) {
++#if defined(__AROSEXEC_SMP__)
++    APTR KernelBase = OpenResource((CONST_STRPTR) "kernel.resource");
++    if (KernelBase != NULL && mask != NULL && ggml_aros_affinity_on) {
++        const int count = (int) KrnGetCPUCount();
++        int found = 0;
++        for (int i = 0; i < count && i < GGML_MAX_N_THREADS; ++i) {
++            found += mask[i] ? 1 : 0;
++        }
++        if (found > 0) {
++            APTR km = KrnAllocCPUMask();
++            if (km == NULL) {
++                return NULL;
++            }
++            KrnClearCPUMask(km);
++            for (int i = 0; i < count && i < GGML_MAX_N_THREADS; ++i) {
++                if (mask[i]) {
++                    KrnGetCPUMask(i, km);
++                }
++            }
++            return km;
++        }
++    }
++#else
++    (void) mask;
++#endif
++    return (APTR) TASKAFFINITY_ANY;
++}
++
++// cpumask: the worker's CPUs. A task inherits its creator's CPUs unless TASKTAG_AFFINITY says otherwise, so the
++// tag is what puts the workers on other cores; exec owns the mask from then on.
++static int ggml_aros_thread_create(ggml_thread_t * out, void * cpumask, thread_ret_t(*func)(void *), void * arg) {
++    APTR affinity = ggml_aros_cpu_mask((const bool *) cpumask);
++
++    if (affinity == NULL) {
++        return ENOMEM;
++    }
++
++    ggml_aros_thread_func = func;
++    struct Task * task = (struct Task *) CreateNewProcTags(
++        NP_Entry,       (IPTR) ggml_aros_thread_entry,
++        NP_Name,        (IPTR) "ggml-worker",
++        NP_Priority,    0,
++        NP_StackSize,   512 * 1024,
++        NP_UserData,    (IPTR) arg,
++        NP_Affinity,    (IPTR) affinity,
++        NP_Output,      (IPTR) Output(),
++        NP_CloseOutput, FALSE,
++        NP_Error,       (IPTR) ErrorOutput(),
++        NP_CloseError,  FALSE,
++        TAG_DONE);
++
++    if (task == NULL) {
++#if defined(__AROSEXEC_SMP__)
++        if ((IPTR) affinity != TASKAFFINITY_ANY) {
++            APTR KernelBase = OpenResource((CONST_STRPTR) "kernel.resource");
++            KrnFreeCPUMask(affinity);
++        }
++#endif
++        return EAGAIN;
++    }
++
++    *out = task;
++    return 0;
++}
++
++static int ggml_aros_thread_join(ggml_thread_t thread, void * unused) {
++    (void) thread;
++    (void) unused;
++    return 0;
++}
++
++typedef struct SignalSemaphore ggml_mutex_t;
++typedef int                    ggml_cond_t;
++
++#define ggml_mutex_init(m)          InitSemaphore(m)
++#define ggml_mutex_destroy(m)       UNUSED(m)
++#define ggml_mutex_lock(m)          ObtainSemaphore(m)
++#define ggml_mutex_unlock(m)        ReleaseSemaphore(m)
++#define ggml_mutex_lock_shared(m)   ObtainSemaphoreShared(m)
++#define ggml_mutex_unlock_shared(m) ReleaseSemaphore(m)
++
++#define ggml_lock_init(x)    UNUSED(x)
++#define ggml_lock_destroy(x) UNUSED(x)
++#if defined(__x86_64__) || (defined(_MSC_VER) && defined(_M_AMD64))
++#define ggml_lock_lock(x)    _mm_pause()
++#else
++#define ggml_lock_lock(x)    UNUSED(x)
++#endif
++#define ggml_lock_unlock(x)  UNUSED(x)
++
++#define GGML_LOCK_INITIALIZER 0
++#define ggml_cond_init(c)      do { *(c) = 0; } while (0)
++#define ggml_cond_destroy(c)   UNUSED(c)
++#define ggml_cond_wait(c, m)   do { UNUSED(c); UNUSED(m); } while (0)
++#define ggml_cond_broadcast(c) UNUSED(c)
++
++#define ggml_thread_create ggml_aros_thread_create
++#define ggml_thread_join   ggml_aros_thread_join
++
++#elif defined(_WIN32)
++
++typedef pthread_t          ggml_thread_t;
+ 
+ typedef CONDITION_VARIABLE ggml_cond_t;
+ typedef SRWLOCK            ggml_mutex_t;
+@@ -456,6 +590,7 @@ typedef SRWLOCK            ggml_mutex_t;
+ 
+ #else
+ 
++typedef pthread_t          ggml_thread_t;
+ typedef pthread_cond_t     ggml_cond_t;
+ typedef pthread_mutex_t    ggml_mutex_t;
+ 
+@@ -511,6 +646,12 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
+ 
+     enum ggml_status ec;
++
++#if defined(__AROS__)
++    // Counts secondary workers that have created their MsgPort and are ready.
++    // Spun on after task creation so main never calls PutMsg on a NULL port.
++    atomic_int aros_n_ready;
++#endif
+ };
+ 
+ // Per-thread state
+@@ -519,12 +660,53 @@ struct ggml_compute_state {
+     ggml_thread_t thrd;
+     int  last_graph;
+     bool pending;
++#endif
++#if defined(__AROS__)
++    bool aros_logged_compute;
++    // AROS-native SMP IPC — bypasses pthread_cond which is not SMP-safe.
++    // Each secondary worker owns one MsgPort; the main thread PutMsg's it
++    // on kickoff.  exec PutMsg/WaitPort go through the SMP-safe exec queue.
++    struct MsgPort * aros_port;   // created by the worker task, not the main thread
++    struct Message   aros_msg;    // pre-allocated; main fills and PutMsg's it
++    atomic_bool      aros_msg_queued; // aros_msg is in the port: it must not be queued a second time
++    volatile int     aros_stop;   // non-zero → worker should exit after GetMsg
++    atomic_bool      aros_exited; // set by worker right before task exit
+ #endif
+     bool cpumask[GGML_MAX_N_THREADS];
+     struct ggml_threadpool * threadpool;
+     int ith;
+ };
+ 
++#if defined(__AROS__)
++static bool ggml_aros_smp_trace_enabled(void) {
++    return ggml_aros_trace_on != 0;
++}
++
++static bool ggml_aros_affinity_enabled(void) {
++    return ggml_aros_affinity_on != 0;
++}
++
++// Called by the process that makes a thread pool, before it creates the workers.
++static void ggml_aros_read_settings(void) {
++    struct Task * self = FindTask(NULL);
++    if (self != NULL && self->tc_Node.ln_Type == NT_PROCESS) {
++        const char * env = getenv("GGML_AROS_SMP_TRACE");
++        ggml_aros_trace_on = (env != NULL && strcmp(env, "0") != 0) ? 1 : 0;
++        env = getenv("GGML_AROS_NO_AFFINITY");
++        ggml_aros_affinity_on = (env != NULL && strcmp(env, "1") == 0) ? 0 : 1;
++    }
++}
++
++static int ggml_aros_mask_first_cpu(const bool * mask) {
++    for (int i = 0; i < GGML_MAX_N_THREADS; ++i) {
++        if (mask[i]) {
++            return i;
++        }
++    }
++    return -1;
++}
++#endif
++
+ // Helpers for polling loops
+ #if defined(__aarch64__) && ( defined(__clang__) || defined(__GNUC__) )
+ static inline void ggml_thread_cpu_relax(void) {
+@@ -596,19 +778,65 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+     // enter barrier (full seq-cst fence)
+     int n_barrier = atomic_fetch_add_explicit(&tp->n_barrier, 1, memory_order_seq_cst);
+ 
++#if defined(__AROS__)
++    // Log first 64 barrier entries: shows which tasks reach the barrier and in what order.
++    {
++        static atomic_int s_barrier_log = 0;
++        int bc = atomic_fetch_add_explicit(&s_barrier_log, 1, memory_order_relaxed);
++        if (bc < 64) {
++            struct Task *t = FindTask(NULL);
++            GGML_KPF("barrier-enter #%d task=%.24s n_barrier_slot=%d n_threads=%d n_passed=%d\n",
++                     bc, t ? t->tc_Node.ln_Name : "?", n_barrier, n_threads, n_passed);
++        }
++    }
++#endif
++
+     if (n_barrier == (n_threads - 1)) {
+         // last thread
+         atomic_store_explicit(&tp->n_barrier, 0, memory_order_relaxed);
+ 
+         // exit barrier (full seq-cst fence)
+         atomic_fetch_add_explicit(&tp->n_barrier_passed, 1, memory_order_seq_cst);
++
++#if defined(__AROS__)
++        {
++            struct Task *t = FindTask(NULL);
++            GGML_KPF("barrier-last task=%.24s n_barrier_passed_new=%d\n",
++                     t ? t->tc_Node.ln_Name : "?",
++                     atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed));
++        }
++#endif
+         return;
+     }
+ 
+     // wait for other threads
++#if defined(__AROS__)
++    {
++        // Spin with periodic kprintf so we can see who is stuck and for how long.
++        // Every ~10M iterations ≈ a few seconds on a slow QEMU core.
++        uint64_t spin = 0;
++        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++            ggml_thread_cpu_relax();
++            ++spin;
++            if ((spin & 1023) == 0) {
++                sched_yield();   // workers may share a CPU (more threads than CPUs, or no affinity)
++            }
++            if (spin % 5000000ULL == 0) {
++                struct Task *t = FindTask(NULL);
++                GGML_KPF("barrier-stuck task=%.24s spin=%" PRIu64
++                         " n_barrier=%d n_barrier_passed=%d n_passed=%d n_threads=%d\n",
++                         t ? t->tc_Node.ln_Name : "?", spin,
++                         atomic_load_explicit(&tp->n_barrier, memory_order_relaxed),
++                         atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed),
++                         n_passed, n_threads);
++            }
++        }
++    }
++#else
+     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+         ggml_thread_cpu_relax();
+     }
++#endif
+ 
+     // exit barrier (full seq-cst fence)
+     // TSAN doesn't support standalone fence yet, we use a dummy read-modify-write instead
+@@ -2708,6 +2936,36 @@ static bool ggml_thread_apply_priority(int32_t prio) {
+     return true;
+ }
+ 
++#elif defined(__AROS__)
++
++// The calling task's CPUs (the workers get theirs when they are created).
++static bool ggml_thread_apply_affinity(const bool * mask) {
++#if defined(__AROSEXEC_SMP__)
++    struct Library * TaskResBase = (struct Library *) OpenResource((CONST_STRPTR) "task.resource");
++    APTR affinity = ggml_aros_cpu_mask(mask);
++    BOOL ok;
++
++    if (TaskResBase == NULL || affinity == NULL) {
++        return false;
++    }
++    ok = SetTaskAffinity(NULL, affinity);   // copies the mask
++    if ((IPTR) affinity != TASKAFFINITY_ANY) {
++        APTR KernelBase = OpenResource((CONST_STRPTR) "kernel.resource");
++        KrnFreeCPUMask(affinity);
++    }
++    GGML_KPF("main-affinity first_cpu=%d ok=%d\n", ggml_aros_mask_first_cpu(mask), ok ? 1 : 0);
++    return ok ? true : false;
++#else
++    UNUSED(mask);
++    return true;
++#endif
++}
++
++static bool ggml_thread_apply_priority(int32_t prio) {
++    UNUSED(prio);
++    return true;
++}
++
+ #else // unsupported platforms
+ 
+ static bool ggml_thread_apply_affinity(const bool * mask) {
+@@ -2764,14 +3022,46 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+     threadpool->stop = true;
+     threadpool->pause = false;
+ 
++#if defined(__AROS__)
++    // Wake each worker with a stop-flagged message so they exit WaitPort.
++    // ggml_cond_broadcast is NOT SMP-safe on AROS; PutMsg/WaitPort is.
++    for (int j = 1; j < n_threads; j++) {
++        struct ggml_compute_state *w = &workers[j];
++        if (w->aros_port) {
++            w->aros_stop = 1;
++            if (!atomic_exchange_explicit(&w->aros_msg_queued, true, memory_order_seq_cst)) {
++                PutMsg(w->aros_port, &w->aros_msg);
++            }
++        }
++    }
++    ggml_mutex_unlock(&threadpool->mutex);
++#else
+     ggml_cond_broadcast(&threadpool->cond);
+     ggml_mutex_unlock(&threadpool->mutex);
++#endif
+ 
++#if defined(__AROS__)
++    for (int j = 1; j < n_threads; j++) {
++        uint32_t spins = 0;
++        while (!atomic_load_explicit(&workers[j].aros_exited, memory_order_acquire)) {
++            ++spins;
++            if ((spins % 200000U) == 0U) {
++                GGML_KPF("threadpool-exit-wait ith=%d spins=%u\n", j, spins);
++            }
++            if (spins > 2000000U) {
++                GGML_LOG_ERROR("[ggml][AROS-SMP] worker exit timeout ith=%d; continuing shutdown\n", j);
++                break;
++            }
++            sched_yield();
++        }
++    }
++#else
+     for (int j = 1; j < n_threads; j++) {
+         int32_t rc = ggml_thread_join(workers[j].thrd, NULL);
+         GGML_ASSERT(rc == GGML_EXIT_SUCCESS || rc == GGML_EXIT_ABORTED);
+         UNUSED(rc);
+     }
++#endif
+ 
+     ggml_mutex_destroy(&threadpool->mutex);
+     ggml_cond_destroy(&threadpool->cond);
+@@ -3117,6 +3407,16 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
+     const struct ggml_cgraph * cgraph = tp->cgraph;
+     const struct ggml_cplan  * cplan  = tp->cplan;
+ 
++#if defined(__AROS__)
++    if (ggml_aros_smp_trace_enabled() && !state->aros_logged_compute) {
++        const int first_cpu = ggml_aros_mask_first_cpu(state->cpumask);
++        GGML_LOG_INFO("[ggml][AROS-SMP] first-compute ith=%d target_cpu=%d cplan_threads=%d\n",
++                      state->ith, first_cpu,
++                      atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK);
++        state->aros_logged_compute = true;
++    }
++#endif
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+     ggml_backend_cpu_riscv64_spacemit_set_numa_thread_affinity(state->ith);
+ #else
+@@ -3200,6 +3500,16 @@ static inline bool ggml_graph_compute_thread_ready(struct ggml_compute_state * s
+     if (n_graph != state->last_graph) {
+         state->pending    = (state->ith < n_threads);
+         state->last_graph = n_graph;
++#if defined(__AROS__)
++        if (ggml_aros_smp_trace_enabled()) {
++            static atomic_int ready_logs = 0;
++            int seen = atomic_fetch_add_explicit(&ready_logs, 1, memory_order_relaxed);
++            if (seen < 64) {
++                GGML_LOG_INFO("[ggml][AROS-SMP] work-ready ith=%d pending=%d n_threads=%d n_graph=0x%x\n",
++                              state->ith, state->pending ? 1 : 0, n_threads, n_graph);
++            }
++        }
++#endif
+         return true;
+     }
+ 
+@@ -3240,12 +3550,36 @@ static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state *
+         return state->pending;
+     }
+ 
++#if defined(__AROS__)
++    GGML_KPF("check-work-pre-lock ith=%d n_graph=0x%x last_graph=0x%x\n",
++             state->ith,
++             atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed),
++             state->last_graph);
++#endif
++
+     ggml_mutex_lock_shared(&threadpool->mutex);
++
++#if defined(__AROS__)
++    GGML_KPF("check-work-got-lock ith=%d\n", state->ith);
++#endif
++
+     while (!ggml_graph_compute_thread_ready(state)) {
+         // No new work. Wait for the signal.
+         GGML_PRINT_DEBUG("thread #%d waiting for work (sleeping)\n", state->ith);
++#if defined(__AROS__)
++        GGML_KPF("cond-wait-enter ith=%d\n", state->ith);
++#endif
+         ggml_cond_wait(&threadpool->cond, &threadpool->mutex);
++#if defined(__AROS__)
++        GGML_KPF("cond-wait-wake ith=%d n_graph=0x%x\n", state->ith,
++                 atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed));
++#endif
+     }
++
++#if defined(__AROS__)
++    GGML_KPF("check-work-exit-lock ith=%d pending=%d\n", state->ith, state->pending ? 1 : 0);
++#endif
++
+     ggml_mutex_unlock_shared(&threadpool->mutex);
+ 
+     return state->pending;
+@@ -3255,11 +3589,98 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+     struct ggml_compute_state * state = (struct ggml_compute_state *) data;
+     struct ggml_threadpool * threadpool = state->threadpool;
+ 
++#if defined(__AROS__)
++    // kprintf FIRST — before any call that might hang (priority/affinity)
++    GGML_KPF("worker-entry ith=%d\n", state->ith);
++#endif
++
+     ggml_thread_apply_priority(threadpool->prio);
++#if defined(__AROS__)
++    GGML_KPF("worker-prio-done ith=%d\n", state->ith);
++#endif
++
++#if defined(__AROS__)
++    // the task got its CPUs from TASKTAG_AFFINITY when it was created
++    if (ggml_aros_smp_trace_enabled()) {
++        GGML_LOG_INFO("[ggml][AROS-SMP] worker-affinity-pre ith=%d target_cpu=%d mask_valid=%d enabled=%d\n",
++                      state->ith, ggml_aros_mask_first_cpu(state->cpumask),
++                      ggml_thread_cpumask_is_valid(state->cpumask) ? 1 : 0,
++                      ggml_aros_affinity_enabled() ? 1 : 0);
++    }
++#else
+     if (ggml_thread_cpumask_is_valid(state->cpumask)) {
+         ggml_thread_apply_affinity(state->cpumask);
+     }
++#endif
++
++#if defined(__AROS__)
++    if (ggml_aros_smp_trace_enabled()) {
++        const int first_cpu = ggml_aros_mask_first_cpu(state->cpumask);
++        GGML_LOG_INFO("[ggml][AROS-SMP] worker-start ith=%d target_cpu=%d mask_valid=%d\n",
++                      state->ith, first_cpu, ggml_thread_cpumask_is_valid(state->cpumask) ? 1 : 0);
++    }
++    // kprintf: same info but via kernel serial — cross-reference task name with barrier logs
++    {
++        struct Task *t = FindTask(NULL);
++        GGML_KPF("worker-ready ith=%d task=%.24s n_graph=0x%x\n",
++                 state->ith, t ? t->tc_Node.ln_Name : "?",
++                 atomic_load_explicit(&threadpool->n_graph, memory_order_relaxed));
++    }
++
++    // AROS-native worker loop: use MsgPort/WaitPort instead of pthread_cond_wait.
++    // pthread_cond_broadcast is not SMP-safe on AROS; PutMsg/WaitPort is.
++    // Port is created here (in the worker task) because exec requires the owning
++    // task to create and destroy its own ports.
++    state->aros_stop = 0;
++    memset(&state->aros_msg, 0, sizeof(state->aros_msg));
++    state->aros_msg.mn_Length = sizeof(struct Message);
++    state->aros_port = CreateMsgPort();
++    if (!state->aros_port) {
++        GGML_KPF("worker-port-fail ith=%d\n", state->ith);
++        atomic_store_explicit(&state->aros_exited, true, memory_order_release);
++        return (thread_ret_t) GGML_EXIT_ABORTED;
++    }
++    GGML_KPF("worker-port-created ith=%d port=%p\n", state->ith, (void*)state->aros_port);
++
++    // Signal the main thread that this worker's port is ready.
++    atomic_fetch_add_explicit(&threadpool->aros_n_ready, 1, memory_order_release);
++
++    while (true) {
++        // Block until the main thread (kickoff) or free sends us a message.
++        WaitPort(state->aros_port);
++        struct Message *got = GetMsg(state->aros_port);
++        atomic_store_explicit(&state->aros_msg_queued, false, memory_order_seq_cst);
++        GGML_KPF("worker-got-msg ith=%d got=%p stop=%d tp_stop=%d\n",
++                 state->ith, (void*)got, state->aros_stop, threadpool->stop ? 1 : 0);
++
++        if (state->aros_stop || threadpool->stop) {
++            GGML_KPF("worker-stop ith=%d\n", state->ith);
++            break;
++        }
++
++        // Work is available — update state to match the new graph snapshot.
++        int ng = atomic_load_explicit(&threadpool->n_graph, memory_order_seq_cst);
++        int nt = ng & GGML_THREADPOOL_N_THREADS_MASK;
++        if (ng == state->last_graph) {
++            continue;   // a wake-up for a graph this worker has already seen
++        }
++        state->last_graph = ng;
++        state->pending    = (state->ith < nt);
++        GGML_KPF("worker-check ith=%d ng=0x%x nt=%d pool_nt=%d pending=%d\n",
++                 state->ith, ng, nt, threadpool->n_threads, state->pending ? 1 : 0);
++
++        if (state->pending) {
++            state->pending = false;
++            GGML_KPF("worker-dispatch ith=%d\n", state->ith);
++            ggml_graph_compute_thread(state);
++            GGML_KPF("worker-compute-done ith=%d\n", state->ith);
++        }
++    }
+ 
++    DeleteMsgPort(state->aros_port);
++    state->aros_port = NULL;
++    atomic_store_explicit(&state->aros_exited, true, memory_order_release);
++#else
+     while (true) {
+         // Check if we need to sleep
+         while (threadpool->pause) {
+@@ -3284,6 +3705,7 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+             ggml_graph_compute_thread(state);
+         }
+     }
++#endif
+ 
+     return (thread_ret_t) 0;
+ }
+@@ -3301,10 +3723,63 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+ 
+     GGML_PRINT_DEBUG("compute-kickoff: n_threads %d n_graph %d\n", n_threads, n_graph);
+ 
++#if defined(__AROS__)
++    if (ggml_aros_smp_trace_enabled()) {
++        static atomic_int kickoff_logs = 0;
++        int seen = atomic_fetch_add_explicit(&kickoff_logs, 1, memory_order_relaxed);
++        if (seen < 16) {
++            GGML_LOG_INFO("[ggml][AROS-SMP] kickoff #%d n_threads=%d pause=%d\n",
++                          seen, n_threads, threadpool->pause ? 1 : 0);
++        }
++    }
++    // kprintf version — appears in serial log even if user-space logging is delayed
++    GGML_KPF("kickoff n_graph=0x%x n_threads=%d n_workers=%d\n",
++             n_graph, n_threads, threadpool->n_threads);
++#endif
++
+     // Indicate the graph is ready to be processed
+     // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
+     atomic_store_explicit(&threadpool->n_graph, n_graph, memory_order_seq_cst);
+ 
++#if defined(__AROS__)
++    // Release mutex before PutMsg — PutMsg is SMP-safe and doesn't need the mutex.
++    ggml_mutex_unlock(&threadpool->mutex);
++
++    // Wake each secondary worker directly via their own MsgPort.
++    // pthread_cond_broadcast is NOT SMP-safe on AROS; PutMsg/WaitPort is.
++    // Note: PutMsg is async (fire-and-forget). Do NOT spin waiting for acknowledgement —
++    // workers will process the message when scheduled. Any "woke count" check here
++    // would always see zero and incorrectly conclude workers are dead.
++    int dispatched = 0;
++    int null_ports = 0;
++    static atomic_int s_kickoff_putmsg_logs = 0;
++    for (int j = 1; j < threadpool->n_threads; j++) {
++        struct ggml_compute_state *w = &threadpool->workers[j];
++        if (w->aros_port) {
++            w->aros_stop        = 0;
++            int seen = atomic_fetch_add_explicit(&s_kickoff_putmsg_logs, 1, memory_order_relaxed);
++            if (seen < 64) {
++                GGML_KPF("kickoff-putmsg ith=%d port=%p\n", j, (void*)w->aros_port);
++            }
++            // A worker that has not taken its last message yet reads the new n_graph when it does.
++            if (!atomic_exchange_explicit(&w->aros_msg_queued, true, memory_order_seq_cst)) {
++                PutMsg(w->aros_port, &w->aros_msg);
++            }
++            dispatched++;
++        } else {
++            null_ports++;
++        }
++    }
++    // Log summary on first kickoff or if any ports were NULL (alignment diagnostic).
++    {
++        static atomic_int s_kickoff_summary = 0;
++        int seen = atomic_fetch_add_explicit(&s_kickoff_summary, 1, memory_order_relaxed);
++        if (seen < 4 || null_ports > 0) {
++            GGML_KPF("kickoff-summary dispatched=%d null_ports=%d pool_n_threads=%d n_threads=%d\n",
++                     dispatched, null_ports, threadpool->n_threads, n_threads);
++        }
++    }
++#else
+     if (threadpool->pause) {
+        // Update main thread prio and affinity to match the threadpool settings
+        ggml_thread_apply_priority(threadpool->prio);
+@@ -3319,6 +3794,7 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+     }
+ 
+     ggml_mutex_unlock(&threadpool->mutex);
++#endif
+ }
+ 
+ #endif // GGML_USE_OPENMP
+@@ -3327,6 +3803,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+     struct ggml_threadpool_params * tpp,
+                struct ggml_cgraph * cgraph,
+                 struct ggml_cplan * cplan) {
++#if defined(__AROS__)
++    ggml_aros_read_settings();
++#endif
+ 
+     struct ggml_threadpool * threadpool =
+         ggml_aligned_malloc(sizeof(struct ggml_threadpool));
+@@ -3345,6 +3824,9 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+         threadpool->poll             = tpp->poll;
+         threadpool->prio             = tpp->prio;
+         threadpool->ec               = GGML_STATUS_SUCCESS;
++#if defined(__AROS__)
++        atomic_init(&threadpool->aros_n_ready, 0);
++#endif
+     }
+ 
+     // Allocate and init workers state
+@@ -3355,6 +3837,10 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+     for (int j = 0; j < tpp->n_threads; j++) {
+         workers[j].threadpool = threadpool;
+         workers[j].ith        = j;
++#if defined(__AROS__)
++        atomic_init(&workers[j].aros_exited, false);
++        atomic_init(&workers[j].aros_msg_queued, false);
++#endif
+     }
+ 
+     threadpool->workers = workers;
+@@ -3375,19 +3861,85 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+ 
+     int32_t cpumask_iter = 0;
+ 
++#if defined(__AROS__)
++    int created_workers = 1; // worker 0 is the caller thread
++#endif
+     for (int j = 1; j < tpp->n_threads; j++) {
+         ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
+ 
++#if defined(__AROS__)
++        int32_t rc = ggml_thread_create(&workers[j].thrd, workers[j].cpumask, ggml_graph_compute_secondary_thread, &workers[j]);
++        if (rc != 0) {
++            GGML_LOG_ERROR("[ggml][AROS-SMP] thread-create failed ith=%d rc=%d (requested=%d); falling back to %d threads\n",
++                           j, (int) rc, tpp->n_threads, created_workers);
++            break;
++        }
++        created_workers = j + 1;
++#else
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
+         GGML_ASSERT(rc == 0);
++#endif
+     }
+ 
++#if defined(__AROS__)
++    threadpool->n_threads = created_workers;
++#endif
++
+     ggml_thread_cpumask_next(tpp->cpumask, workers[0].cpumask, tpp->strict_cpu, &cpumask_iter);
+ 
++#if defined(__AROS__)
++    if (ggml_aros_smp_trace_enabled()) {
++        GGML_LOG_INFO("[ggml][AROS-SMP] threadpool-create n_threads=%d strict=%d poll=%u\n",
++                      tpp->n_threads, tpp->strict_cpu ? 1 : 0, tpp->poll);
++        for (int j = 0; j < tpp->n_threads; ++j) {
++            GGML_LOG_INFO("[ggml][AROS-SMP] threadpool-map ith=%d mask_first=%d mask_valid=%d\n",
++                          j, ggml_aros_mask_first_cpu(workers[j].cpumask),
++                          ggml_thread_cpumask_is_valid(workers[j].cpumask) ? 1 : 0);
++        }
++    }
++
++    // Spin until every secondary worker has created its MsgPort.
++    // Workers can start slowly on a loaded AROS SMP system — wait generously.
++    // Ensures PutMsg never races a NULL port.
++    {
++        int expected = threadpool->n_threads - 1;
++        uint32_t spins = 0;
++        while (atomic_load_explicit(&threadpool->aros_n_ready, memory_order_acquire) < expected) {
++            ++spins;
++            if ((spins % 1000000U) == 0U) {
++                int ready = atomic_load_explicit(&threadpool->aros_n_ready, memory_order_acquire);
++                GGML_KPF("threadpool-ports-wait ready=%d expected=%d spins=%u\n", ready, expected, spins);
++            }
++            if (spins > 20000000U) {
++                int ready = atomic_load_explicit(&threadpool->aros_n_ready, memory_order_acquire);
++                int fallback_threads = ready + 1;
++                if (fallback_threads < 1) {
++                    fallback_threads = 1;
++                }
++                if (fallback_threads < threadpool->n_threads) {
++                    GGML_LOG_ERROR("[ggml][AROS-SMP] port-ready timeout ready=%d expected=%d; reducing n_threads %d -> %d\n",
++                                   ready, expected, threadpool->n_threads, fallback_threads);
++                    threadpool->n_threads = fallback_threads;
++                } else {
++                    GGML_LOG_ERROR("[ggml][AROS-SMP] port-ready timeout ready=%d expected=%d; keeping n_threads=%d\n",
++                                   ready, expected, threadpool->n_threads);
++                }
++                break;
++            }
++            sched_yield();
++        }
++        GGML_KPF("threadpool-ports-ready n_threads=%d\n", threadpool->n_threads);
++    }
++#endif
++
+     if (!threadpool->pause) {
+         // Update main thread prio and affinity at the start, otherwise we'll do it in resume
+         ggml_thread_apply_priority(threadpool->prio);
++#if defined(__AROS__)
++        if (ggml_aros_affinity_enabled() && ggml_thread_cpumask_is_valid(threadpool->workers[0].cpumask)) {
++#else
+         if (ggml_thread_cpumask_is_valid(threadpool->workers[0].cpumask)) {
++#endif
+             ggml_thread_apply_affinity(threadpool->workers[0].cpumask);
+         }
+     }
+diff --git a/src/ggml-cpu/ggml-cpu.cpp b/src/ggml-cpu/ggml-cpu.cpp
+index 6974657..f325712 100644
+--- a/src/ggml-cpu/ggml-cpu.cpp
++++ b/src/ggml-cpu/ggml-cpu.cpp
+@@ -38,6 +38,10 @@
+ #    include <sys/types.h>
+ #endif
+ 
++#if defined(__AROS__)
++#    include <proto/exec.h>
++#endif
++
+ // ggml-backend interface
+ 
+ std::vector<ggml_backend_buffer_type_t> & ggml_backend_cpu_get_extra_buffer_types() {
+@@ -370,6 +374,9 @@ static void ggml_backend_cpu_device_get_memory(ggml_backend_dev_t dev, size_t *
+     GlobalMemoryStatusEx(&status);
+     *total = status.ullTotalPhys;
+     *free = status.ullAvailPhys;
++#elif defined(__AROS__)
++    *total = AvailMem(MEMF_ANY | MEMF_TOTAL);
++    *free  = AvailMem(MEMF_ANY);
+ #else
+     long pages = sysconf(_SC_PHYS_PAGES);
+     long page_size = sysconf(_SC_PAGE_SIZE);
+diff --git a/src/ggml-vulkan/ggml-vulkan-types.h b/src/ggml-vulkan/ggml-vulkan-types.h
+index 7183c3a..df57fa8 100644
+--- a/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -11,6 +11,10 @@
+ #endif
+ 
+ #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
++#ifdef __AROS__
++// vk::DynamicLoader (dlopen) has no AROS branch; the functions come from libvulkan.a's vkGetInstanceProcAddr
++#define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 0
++#endif
+ 
+ #if VK_HEADER_VERSION >= 301
+ namespace vk::detail { class DispatchLoaderDynamic; }
+diff --git a/src/ggml.c b/src/ggml.c
+index d2e77fe..0c81a2b 100644
+--- a/src/ggml.c
++++ b/src/ggml.c
+@@ -37,6 +37,9 @@
+ #if defined(__gnu_linux__)
+ #include <syscall.h>
+ #endif
++#if defined(__AROS__)
++#include <aros/debug.h>
++#endif
+ 
+ #if defined(__APPLE__)
+ #include <unistd.h>
+@@ -261,12 +264,19 @@ void ggml_abort(const char * file, int line, const char * fmt, ...) {
+     vsnprintf(message + offset, sizeof(message) - offset, fmt, args);
+     va_end(args);
+ 
++#if defined(__AROS__)
++    bug("[ggml][ABORT] %s\n", message);
++#endif
++
+     if (g_abort_callback) {
+         g_abort_callback(message);
+     } else {
+         // default: print error and backtrace to stderr
+         fprintf(stderr, "%s\n", message);
+         ggml_print_backtrace();
++#if defined(__AROS__)
++        fflush(stderr);
++#endif
+     }
+ 
+     abort();
+@@ -376,6 +386,19 @@ void * ggml_aligned_malloc(size_t size) {
+             result = EFAULT;
+             break;
+     }
++  #elif defined(__AROS__)
++    if (size > SIZE_MAX - (size_t) alignment - sizeof(void *)) {
++        GGML_LOG_ERROR("%s: allocation size overflow (attempted to allocate %6.2f MB)\n", __func__, size/(1024.0*1024.0));
++        return NULL;
++    }
++
++    void * raw_memory = malloc(size + (size_t) alignment - 1 + sizeof(void *));
++    int result = raw_memory == NULL ? ENOMEM : 0;
++    if (raw_memory != NULL) {
++        uintptr_t aligned_addr = ((uintptr_t) raw_memory + sizeof(void *) + (uintptr_t) alignment - 1) & ~((uintptr_t) alignment - 1);
++        aligned_memory = (void *) aligned_addr;
++        ((void **) aligned_memory)[-1] = raw_memory;
++    }
+   #else
+     int result = posix_memalign(&aligned_memory, alignment, size);
+   #endif
+@@ -409,6 +432,10 @@ void ggml_aligned_free(void * ptr, size_t size) {
+     if (ptr != NULL) {
+         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)ptr, size);
+     }
++#elif defined(__AROS__)
++    if (ptr != NULL) {
++        free(((void **) ptr)[-1]);
++    }
+ #else
+     free(ptr);
+ #endif
+@@ -630,6 +657,8 @@ FILE * ggml_fopen(const char * fname, const char * mode) {
+     }
+ 
+     return file;
++#elif defined(__AROS__)
++    return fopen64(fname, mode);
+ #else
+     return fopen(fname, mode);
+ #endif

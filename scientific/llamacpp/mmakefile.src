@@ -1,0 +1,68 @@
+# Copyright 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+PACKAGE      := llama.cpp
+VERSION      := b12973
+REPOSITORIES := github://ggml-org/llama.cpp/archive
+PATCHSPEC    := $(PACKAGE)-$(VERSION)-aros.diff:$(PACKAGE)-$(VERSION):-p1
+LLAMASRCDIR  := $(PORTSDIR)/llamacpp/$(PACKAGE)-$(VERSION)
+TARGETDIR    := $(AROS_CONTRIB)/Utilities/Scientific/LlamaCpp
+
+#MM- ports-scientific-x86_64 : ports-scientific-llamacpp
+
+#MM- ports-scientific-llamacpp : ports-scientific-llamacpp-generic ports-scientific-llamacpp-avx2 ports-scientific-llamacpp-drawericon ports-scientific-llamacpp-avx2-drawericon
+
+#MM ports-scientific-llamacpp-generic : includes linklibs ports-scientific-llamacpp-fetch
+#MM ports-scientific-llamacpp-avx2 : includes linklibs ports-scientific-llamacpp-fetch
+
+LLAMA_OPTIONS := \
+    -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DGGML_NATIVE=OFF \
+    -DGGML_OPENMP=OFF \
+    -DGGML_CCACHE=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_APP=OFF \
+    -DLLAMA_USE_PREBUILT_UI=OFF \
+    -DLLAMA_OPENSSL=OFF
+
+# the programs every x86_64 processor runs
+LLAMA_GENERIC_OPTIONS := $(LLAMA_OPTIONS) \
+    -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF
+
+# the same programs for processors with AVX2, FMA, F16C and BMI2
+LLAMA_AVX2_OPTIONS := $(LLAMA_OPTIONS) \
+    -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+
+%fetch mmake=ports-scientific-llamacpp-fetch archive=$(VERSION) destination=$(PORTSDIR)/llamacpp \
+       location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \
+       patches_specs=$(PATCHSPEC)
+
+%create_patch mmake=ports-scientific-llamacpp-create-patch \
+       archive=$(VERSION) srcdir=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/llamacpp suffixes="tar.gz"
+
+LLAMA_TARGETS := --target llama-completion --target llama-bench --target llama-server
+LLAMA_PROGRAMS := LlamaCpp LlamaServer llama-bench
+
+LLAMA_GENERIC_GEN := $(GENDIR)/$(CURDIR)/generic
+LLAMA_AVX2_GEN    := $(GENDIR)/$(CURDIR)/avx2
+
+%build_with_cmake mmake=ports-scientific-llamacpp-generic package=generic \
+       srcdir=$(LLAMASRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(LLAMA_GENERIC_OPTIONS)" \
+       cmakebuildcmd="$(CMAKE) --build $(LLAMA_GENERIC_GEN) $(LLAMA_TARGETS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR) && cd $(LLAMA_GENERIC_GEN)/bin && $(CP) $(LLAMA_PROGRAMS) $(TARGETDIR)/"
+
+%build_with_cmake mmake=ports-scientific-llamacpp-avx2 package=avx2 \
+       srcdir=$(LLAMASRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(LLAMA_AVX2_OPTIONS)" \
+       cmakebuildcmd="$(CMAKE) --build $(LLAMA_AVX2_GEN) $(LLAMA_TARGETS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/AVX2 && cd $(LLAMA_AVX2_GEN)/bin && $(CP) $(LLAMA_PROGRAMS) $(TARGETDIR)/AVX2/"
+
+%build_icons mmake=ports-scientific-llamacpp-drawericon icons=LlamaCpp dir=$(TARGETDIR)/..
+
+%build_icons mmake=ports-scientific-llamacpp-avx2-drawericon icons=AVX2 dir=$(TARGETDIR)
+
+%common

@@ -1,0 +1,1569 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a3a0100..622df46 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,6 +1,11 @@
+ cmake_minimum_required(VERSION 3.16)
+ project("stable-diffusion")
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # socket numbers are system-wide on AROS and pass the default fd_set size of 64
++    add_compile_definitions(_GNU_SOURCE FD_SETSIZE=1024)
++endif()
++
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+ 
+ if (NOT XCODE AND NOT MSVC AND NOT CMAKE_BUILD_TYPE)
+@@ -473,6 +478,12 @@ if (SD_HIPBLAS)
+     endif()
+ endif()
+ target_include_directories(${SD_LIB} PUBLIC include)
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # the port's C library additions, seen by the library and the programs
++    target_sources(${SD_LIB} PRIVATE aros/aros-compat.c)
++    target_include_directories(${SD_LIB} PUBLIC aros/include)
++    target_compile_options(${SD_LIB} PUBLIC -include ${CMAKE_CURRENT_SOURCE_DIR}/aros/include/aros-compat.h)
++endif()
+ target_include_directories(${SD_LIB} PRIVATE src src/core "${CMAKE_CURRENT_BINARY_DIR}/generated")
+ target_include_directories(${SD_LIB} PUBLIC thirdparty)
+ target_compile_features(${SD_LIB} PUBLIC c_std_11 cxx_std_17)
+diff --git a/aros/aros-commodity.c b/aros/aros-commodity.c
+new file mode 100644
+index 0000000..6eb8741
+--- /dev/null
++++ b/aros/aros-commodity.c
+@@ -0,0 +1,132 @@
++/* A long-running tool as a commodity: listed in Exchange, stopped by it or by a Ctrl-C break.
++   The tool runs on a thread; the program's first task only waits. A thread cannot take the break: the waits of
++   the thread library use that signal for themselves. */
++#include <pthread.h>
++
++#include <proto/alib.h>
++#include <proto/commodities.h>
++#include <proto/dos.h>
++#include <proto/exec.h>
++#include <dos/dos.h>
++#include <libraries/commodities.h>
++
++#include <stdlib.h>
++#include <string.h>
++
++#include "aros-commodity.h"
++
++struct Library *CxBase;
++
++static struct {
++    int         (*fn)(int, char **);
++    int           argc;
++    char        **argv;
++    int           rc;
++    struct Task  *waiter;
++    ULONG         done_sig;
++} run;
++
++static ULONG also_sigs;
++static void (*also_handle)(void);
++
++void llama_aros_also_wait(unsigned long sigs, void (*handle)(void))
++{
++    also_sigs = sigs;
++    also_handle = handle;
++}
++
++static void *run_thread(void *arg)
++{
++    (void)arg;
++    run.rc = run.fn(run.argc, run.argv);
++    Signal(run.waiter, run.done_sig);
++    return NULL;
++}
++
++int llama_aros_run(const char *name, const char *title, const char *descr, unsigned long stack,
++                   int (*fn)(int, char **), void (*stop)(void), int argc, char **argv)
++{
++    struct MsgPort *port = NULL;
++    CxObj *broker = NULL;
++    struct NewBroker nb;
++    pthread_attr_t attr;
++    pthread_t thread;
++    BYTE sigbit = AllocSignal(-1);
++    ULONG cxsig = 0;
++    int asked = 0, finished = 0;
++
++    if (sigbit < 0)
++        return 20;
++    run.fn = fn;
++    run.argc = argc;
++    run.argv = argv;
++    run.rc = 20;
++    run.waiter = FindTask(NULL);
++    run.done_sig = 1UL << sigbit;
++
++    if ((CxBase = OpenLibrary((CONST_STRPTR)"commodities.library", 0)) && (port = CreateMsgPort())) {
++        memset(&nb, 0, sizeof nb);
++        nb.nb_Version = NB_VERSION;
++        nb.nb_Name = (STRPTR)name;
++        nb.nb_Title = (STRPTR)title;
++        nb.nb_Descr = (STRPTR)descr;
++        nb.nb_Port = port;
++        if ((broker = CxBroker(&nb, NULL)))
++            ActivateCxObj(broker, TRUE);
++        cxsig = 1UL << port->mp_SigBit;
++    }
++
++    pthread_attr_init(&attr);
++    pthread_attr_setstacksize(&attr, stack);
++    if (pthread_create(&thread, &attr, run_thread, NULL) != 0) {
++        finished = 1;
++    }
++    pthread_attr_destroy(&attr);
++
++    while (!finished) {
++        ULONG sigs = Wait(run.done_sig | cxsig | also_sigs | SIGBREAKF_CTRL_C);
++        int want = (sigs & SIGBREAKF_CTRL_C) != 0;
++        struct Message *m;
++
++        if (sigs & run.done_sig)
++            finished = 1;
++        if ((sigs & also_sigs) && also_handle)
++            also_handle();
++        while (port && (m = GetMsg(port))) {
++            ULONG type = CxMsgType((CxMsg *)m), id = CxMsgID((CxMsg *)m);
++
++            ReplyMsg(m);
++            if (type != CXM_COMMAND)
++                continue;
++            if (id == CXCMD_KILL)
++                want = 1;
++            else if (id == CXCMD_DISABLE)
++                ActivateCxObj(broker, FALSE);
++            else if (id == CXCMD_ENABLE)
++                ActivateCxObj(broker, TRUE);
++        }
++        if (want && !finished) {
++            if (asked++)
++                break;          /* asked twice: do not wait for the tool any longer */
++            stop();
++        }
++    }
++    if (finished)
++        pthread_join(thread, NULL);
++
++    if (broker)
++        DeleteCxObjAll(broker);
++    if (port) {
++        struct Message *m;
++
++        while ((m = GetMsg(port)))
++            ReplyMsg(m);
++        DeleteMsgPort(port);
++    }
++    if (CxBase)
++        CloseLibrary(CxBase);
++    FreeSignal(sigbit);
++    if (!finished)
++        exit(130);
++    return run.rc;
++}
+diff --git a/aros/aros-compat.c b/aros/aros-compat.c
+new file mode 100644
+index 0000000..21132df
+--- /dev/null
++++ b/aros/aros-compat.c
+@@ -0,0 +1,35 @@
++#include "aros-compat.h"
++
++/* days from 1970-01-01 to the first day of the given month of the proleptic Gregorian calendar */
++static long long days_from_civil(long long y, int m)
++{
++    long long era, yoe, doy, doe;
++
++    y -= m <= 2;
++    era = (y >= 0 ? y : y - 399) / 400;
++    yoe = y - era * 400;
++    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5;
++    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    return era * 146097 + doe - 719468;
++}
++
++time_t timegm(struct tm *tm)
++{
++    long long year = 1900LL + tm->tm_year + tm->tm_mon / 12;
++    int mon = tm->tm_mon % 12;
++    long long days, t;
++    time_t r;
++    struct tm *n;
++
++    if (mon < 0) {
++        mon += 12;
++        year--;
++    }
++    days = days_from_civil(year, mon + 1) + tm->tm_mday - 1;
++    t = ((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec;
++    r = (time_t)t;
++    /* as mktime does, hand back the normalised fields */
++    if ((n = gmtime(&r)) != NULL)
++        *tm = *n;
++    return r;
++}
+diff --git a/aros/aros-socket.c b/aros/aros-socket.c
+new file mode 100644
+index 0000000..40f56e7
+--- /dev/null
++++ b/aros/aros-socket.c
+@@ -0,0 +1,821 @@
++/*
++ * POSIX socket calls as real functions over bsdsocket.library: see include/aros-socket.h.
++ *
++ * The network stack ties a library base, and the descriptors made through it, to the task that opened it.
++ * So every thread has its own base, and a descriptor of the library is only good on one thread.
++ *
++ * The descriptors this file hands out are its own: an index into a table. An entry keeps, for every thread
++ * that used the socket, that thread's descriptor of the library, and one more reference to the socket that
++ * waits in the stack's list of released sockets (ReleaseCopyOfSocket). A thread that meets the socket for the
++ * first time takes that reference (ObtainSocket) and puts a new one in its place. This is how a connection
++ * goes from the thread that accepted it to the thread that serves it, and how one thread closes a socket
++ * another one waits on: the closing thread signals the others, their blocking call ends with EINTR
++ * (SBTC_BREAKMASK) and they drop their descriptor.
++ *
++ * IPv4 only.
++ */
++#include <sys/socket.h>
++#include <arpa/inet.h>
++#include <netdb.h>
++#include <poll.h>
++#include <ifaddrs.h>
++
++#include <exec/libraries.h>
++#include <exec/tasks.h>
++#include <utility/tagitem.h>
++#include <proto/exec.h>
++#include <errno.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <bsdsocket/socketbasetags.h>
++#include <libraries/bsdsocket.h>
++#include <defines/bsdsocket.h>
++
++#undef socket
++#undef bind
++#undef connect
++#undef listen
++#undef accept
++#undef shutdown
++#undef send
++#undef recv
++#undef sendto
++#undef recvfrom
++#undef setsockopt
++#undef getsockopt
++#undef getsockname
++#undef getpeername
++#undef select
++#undef gethostbyname
++#undef inet_ntoa
++
++#define MAX_SOCKETS 1024
++#define MAX_HOLDERS 4
++#define FIRST_SOCKET 3 /* not 0, 1 or 2: a descriptor that reaches the C library by mistake does no harm */
++
++struct thr {
++    struct Library *base;
++    struct Task *task;
++    ULONG wake;         /* signal mask that ends a blocking call of this thread */
++    volatile int stale; /* a socket this thread has a descriptor of was closed by another thread */
++    int err;            /* the base reports here; copied to the caller's errno */
++    LONG herr;
++};
++
++struct holder {
++    struct thr *t;
++    int fd;
++};
++
++enum { ENT_FREE, ENT_OPEN, ENT_CLOSED };
++
++struct ent {
++    int state;
++    LONG spare; /* id of the released reference, -1: none */
++    struct holder h[MAX_HOLDERS];
++};
++
++static struct ent tab[MAX_SOCKETS];
++static pthread_mutex_t tab_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_key_t key;
++static pthread_once_t once = PTHREAD_ONCE_INIT;
++
++static int holders(struct ent *e)
++{
++    int i, n = 0;
++
++    for (i = 0; i < MAX_HOLDERS; i++)
++        n += e->h[i].t != NULL;
++    return n;
++}
++
++static struct holder *holder_of(struct ent *e, struct thr *t)
++{
++    int i;
++
++    for (i = 0; i < MAX_HOLDERS; i++)
++        if (e->h[i].t == t)
++            return &e->h[i];
++    return NULL;
++}
++
++static void drop(void *p)
++{
++    struct thr *s = p;
++    int i;
++
++    if (s == NULL)
++        return;
++    pthread_mutex_lock(&tab_lock);
++    for (i = 0; i < MAX_SOCKETS; i++) {
++        struct holder *h = tab[i].state != ENT_FREE ? holder_of(&tab[i], s) : NULL;
++
++        if (h) {
++            /* closing the base closes the descriptor */
++            h->t = NULL;
++            if (tab[i].state == ENT_CLOSED && holders(&tab[i]) == 0)
++                tab[i].state = ENT_FREE;
++        }
++    }
++    pthread_mutex_unlock(&tab_lock);
++    if (s->base)
++        CloseLibrary(s->base);
++    if (s->wake) {
++        int bit = 0;
++
++        while (!(s->wake & (1UL << bit)))
++            bit++;
++        FreeSignal(bit);
++    }
++    free(s);
++}
++
++/* the initial task of a program is not ended by the pthread library, so its destructor never runs */
++static void drop_caller(void)
++{
++    struct thr *s = pthread_getspecific(key);
++
++    if (s) {
++        pthread_setspecific(key, NULL);
++        drop(s);
++    }
++}
++
++static void make_key(void)
++{
++    pthread_key_create(&key, drop);
++    atexit(drop_caller);
++}
++
++/* A thread without a network stack keeps a state with no base, so the library is looked for once. */
++static struct thr *self(void)
++{
++    struct thr *s;
++
++    pthread_once(&once, make_key);
++    s = pthread_getspecific(key);
++    if (s == NULL) {
++        s = calloc(1, sizeof(*s));
++        if (s == NULL)
++            return NULL;
++        s->task = FindTask(NULL);
++        s->base = OpenLibrary((CONST_STRPTR)"bsdsocket.library", 4);
++        if (s->base) {
++            LONG bit = AllocSignal(-1);
++            struct TagItem tags[] = {
++                { SBTM_SETVAL(SBTC_ERRNOPTR(sizeof(int))), (IPTR)&s->err },
++                { SBTM_SETVAL(SBTC_HERRNOLONGPTR), (IPTR)&s->herr },
++                { SBTM_SETVAL(SBTC_BREAKMASK), 0 },
++                { TAG_DONE, 0 }
++            };
++
++            if (bit >= 0)
++                s->wake = 1UL << bit;
++            /* not Ctrl-C: the program looks at that signal itself */
++            tags[2].ti_Data = s->wake;
++            __SocketBaseTagList_WB(s->base, tags);
++        }
++        pthread_setspecific(key, s);
++    }
++    return s;
++}
++
++/* Close the calling thread's descriptors of the sockets other threads closed. */
++static void sweep(struct thr *s)
++{
++    int i;
++
++    if (s->wake)
++        SetSignal(0, s->wake);
++    s->stale = 0;
++    pthread_mutex_lock(&tab_lock);
++    for (i = 0; i < MAX_SOCKETS; i++) {
++        struct holder *h = tab[i].state == ENT_CLOSED ? holder_of(&tab[i], s) : NULL;
++
++        if (h) {
++            __CloseSocket_WB(s->base, h->fd);
++            h->t = NULL;
++            if (holders(&tab[i]) == 0)
++                tab[i].state = ENT_FREE;
++        }
++    }
++    pthread_mutex_unlock(&tab_lock);
++}
++
++static struct ent *lookup(int vfd)
++{
++    if (vfd < FIRST_SOCKET || vfd >= MAX_SOCKETS || tab[vfd].state != ENT_OPEN)
++        return NULL;
++    return &tab[vfd];
++}
++
++/* The calling thread's state and its descriptor of the socket. */
++static struct thr *use(int vfd, int *fd)
++{
++    struct thr *s = self();
++    struct ent *e;
++    struct holder *h;
++
++    if (s == NULL || s->base == NULL) {
++        errno = ENETDOWN;
++        return NULL;
++    }
++    if (s->stale)
++        sweep(s);
++    pthread_mutex_lock(&tab_lock);
++    e = lookup(vfd);
++    h = e ? holder_of(e, s) : NULL;
++    if (e && h == NULL && e->spare != -1 && (h = holder_of(e, NULL)) != NULL) {
++        LONG got = __ObtainSocket_WB(s->base, e->spare, 0, 0, 0);
++
++        if (got >= 0) {
++            h->t = s;
++            h->fd = got;
++            e->spare = __ReleaseCopyOfSocket_WB(s->base, got, UNIQUE_ID);
++        } else {
++            h = NULL;
++        }
++    }
++    if (h)
++        *fd = h->fd;
++    pthread_mutex_unlock(&tab_lock);
++    if (h == NULL) {
++        errno = EBADF;
++        return NULL;
++    }
++    return s;
++}
++
++/* A new socket of the calling thread: its descriptor in the table. */
++static int add(struct thr *s, int fd)
++{
++    int i;
++
++    pthread_mutex_lock(&tab_lock);
++    for (i = FIRST_SOCKET; i < MAX_SOCKETS; i++)
++        if (tab[i].state == ENT_FREE)
++            break;
++    if (i < MAX_SOCKETS) {
++        memset(&tab[i], 0, sizeof(tab[i]));
++        tab[i].state = ENT_OPEN;
++        tab[i].h[0].t = s;
++        tab[i].h[0].fd = fd;
++        tab[i].spare = __ReleaseCopyOfSocket_WB(s->base, fd, UNIQUE_ID);
++    }
++    pthread_mutex_unlock(&tab_lock);
++    if (i == MAX_SOCKETS) {
++        __CloseSocket_WB(s->base, fd);
++        errno = EMFILE;
++        return -1;
++    }
++    return i;
++}
++
++static long done(struct thr *s, int vfd, long r)
++{
++    if (r < 0) {
++        int err = s->err;
++
++        if (err == EINTR) {
++            int open;
++
++            sweep(s);
++            pthread_mutex_lock(&tab_lock);
++            open = lookup(vfd) != NULL;
++            pthread_mutex_unlock(&tab_lock);
++            if (!open)
++                err = EBADF;
++        }
++        errno = err;
++    }
++    return r;
++}
++
++#define USE(fail) \
++    int fd; \
++    struct thr *s = use(vfd, &fd); \
++    if (s == NULL) \
++        return fail;
++
++int socket(int domain, int type, int protocol)
++{
++    struct thr *s = self();
++    int fd;
++
++    if (s == NULL || s->base == NULL) {
++        errno = ENETDOWN;
++        return -1;
++    }
++    if (domain != AF_INET) {
++        errno = EAFNOSUPPORT;
++        return -1;
++    }
++#ifdef SOCK_CLOEXEC
++    type &= ~SOCK_CLOEXEC;
++#endif
++    fd = __socket_WB(s->base, domain, type, protocol);
++    if (fd < 0) {
++        errno = s->err;
++        return -1;
++    }
++    return add(s, fd);
++}
++
++int socketpair(int domain, int type, int protocol, int sv[2])
++{
++    (void)domain;
++    (void)type;
++    (void)protocol;
++    (void)sv;
++    errno = EAFNOSUPPORT;
++    return -1;
++}
++
++int bind(int vfd, const struct sockaddr *name, socklen_t namelen)
++{
++    USE(-1)
++    return done(s, vfd, __bind_WB(s->base, fd, (struct sockaddr *)name, namelen));
++}
++
++int connect(int vfd, const struct sockaddr *name, socklen_t namelen)
++{
++    USE(-1)
++    return done(s, vfd, __connect_WB(s->base, fd, (struct sockaddr *)name, namelen));
++}
++
++int listen(int vfd, int backlog)
++{
++    USE(-1)
++    return done(s, vfd, __listen_WB(s->base, fd, backlog));
++}
++
++int accept(int vfd, struct sockaddr *addr, socklen_t *addrlen)
++{
++    int nfd;
++    USE(-1)
++
++    nfd = done(s, vfd, __accept_WB(s->base, fd, addr, addrlen));
++    return nfd < 0 ? -1 : add(s, nfd);
++}
++
++int accept4(int vfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
++{
++    (void)flags;
++    return accept(vfd, addr, addrlen);
++}
++
++int shutdown(int vfd, int how)
++{
++    USE(-1)
++    return done(s, vfd, __shutdown_WB(s->base, fd, how));
++}
++
++int send(int vfd, const void *msg, int len, int flags)
++{
++    USE(-1)
++    return done(s, vfd, __send_WB(s->base, fd, (void *)msg, len, flags));
++}
++
++int recv(int vfd, void *buf, int len, int flags)
++{
++    USE(-1)
++    return done(s, vfd, __recv_WB(s->base, fd, buf, len, flags));
++}
++
++int sendto(int vfd, const void *msg, int len, int flags, const struct sockaddr *to, socklen_t tolen)
++{
++    USE(-1)
++    return done(s, vfd, __sendto_WB(s->base, fd, (void *)msg, len, flags, (struct sockaddr *)to, tolen));
++}
++
++int recvfrom(int vfd, void *buf, int len, int flags, struct sockaddr *from, socklen_t *fromlen)
++{
++    USE(-1)
++    return done(s, vfd, __recvfrom_WB(s->base, fd, buf, len, flags, from, fromlen));
++}
++
++int setsockopt(int vfd, int level, int optname, const void *optval, socklen_t optlen)
++{
++    USE(-1)
++    return done(s, vfd, __setsockopt_WB(s->base, fd, level, optname, (void *)optval, optlen));
++}
++
++int getsockopt(int vfd, int level, int optname, void *optval, socklen_t *optlen)
++{
++    USE(-1)
++    return done(s, vfd, __getsockopt_WB(s->base, fd, level, optname, optval, optlen));
++}
++
++int getsockname(int vfd, struct sockaddr *name, socklen_t *namelen)
++{
++    USE(-1)
++    return done(s, vfd, __getsockname_WB(s->base, fd, name, namelen));
++}
++
++int getpeername(int vfd, struct sockaddr *name, socklen_t *namelen)
++{
++    USE(-1)
++    return done(s, vfd, __getpeername_WB(s->base, fd, name, namelen));
++}
++
++int llama_aros_socket_nonblocking(int vfd, int on)
++{
++    long arg = on ? 1 : 0;
++    USE(-1)
++
++    return done(s, vfd, __IoctlSocket_WB(s->base, fd, FIONBIO, (char *)&arg));
++}
++
++int llama_aros_socket_obtain(int vfd)
++{
++    USE(-1)
++    return 0;
++}
++
++int llama_aros_socket_release(int vfd)
++{
++    struct ent *e;
++    struct holder *h;
++    int rc = -1;
++    USE(-1)
++
++    pthread_mutex_lock(&tab_lock);
++    e = lookup(vfd);
++    h = e ? holder_of(e, s) : NULL;
++    /* without the released reference the socket would close here */
++    if (h && e->spare != -1) {
++        __CloseSocket_WB(s->base, h->fd);
++        h->t = NULL;
++        rc = 0;
++    }
++    pthread_mutex_unlock(&tab_lock);
++    if (rc)
++        errno = EBADF;
++    return rc;
++}
++
++int llama_aros_closesocket(int vfd)
++{
++    struct thr *s = self();
++    struct ent *e;
++    struct holder *h;
++    int i;
++
++    if (s == NULL || s->base == NULL) {
++        errno = ENETDOWN;
++        return -1;
++    }
++    if (s->stale)
++        sweep(s);
++    pthread_mutex_lock(&tab_lock);
++    e = lookup(vfd);
++    if (e == NULL) {
++        pthread_mutex_unlock(&tab_lock);
++        errno = EBADF;
++        return -1;
++    }
++    h = holder_of(e, s);
++    if (h) {
++        __CloseSocket_WB(s->base, h->fd);
++        h->t = NULL;
++    }
++    if (e->spare != -1) {
++        LONG got = __ObtainSocket_WB(s->base, e->spare, 0, 0, 0);
++
++        if (got >= 0)
++            __CloseSocket_WB(s->base, got);
++        e->spare = -1;
++    }
++    e->state = ENT_FREE;
++    /* the socket itself closes when the other threads that use it have dropped their descriptors */
++    for (i = 0; i < MAX_HOLDERS; i++) {
++        struct thr *t = e->h[i].t;
++
++        if (t) {
++            e->state = ENT_CLOSED;
++            t->stale = 1;
++            if (t->wake)
++                Signal(t->task, t->wake);
++        }
++    }
++    pthread_mutex_unlock(&tab_lock);
++    return 0;
++}
++
++/*
++ * Sockets only. A descriptor that is not an open socket is reported at once as POLLNVAL, a negative one too:
++ * a thread that waits on a socket another thread just closed must not wait for ever.
++ */
++int poll(struct pollfd *fds, nfds_t nfds, int timeout)
++{
++    struct thr *s = self();
++    fd_set rfds, wfds;
++    struct timeval tv;
++    ULONG sig;
++    int real[FD_SETSIZE];
++    int max = -1, n = 0, rc;
++    nfds_t i;
++
++    if (s == NULL || s->base == NULL) {
++        errno = ENETDOWN;
++        return -1;
++    }
++    if (nfds > FD_SETSIZE) {
++        errno = EINVAL;
++        return -1;
++    }
++    FD_ZERO(&rfds);
++    FD_ZERO(&wfds);
++    for (i = 0; i < nfds; i++) {
++        int fd;
++
++        fds[i].revents = 0;
++        real[i] = -1;
++        if (fds[i].fd < 0 || use(fds[i].fd, &fd) == NULL || fd >= FD_SETSIZE) {
++            fds[i].revents = POLLNVAL;
++            n++;
++            continue;
++        }
++        real[i] = fd;
++        if (fds[i].events & (POLLIN | POLLPRI))
++            FD_SET(fd, &rfds);
++        if (fds[i].events & POLLOUT)
++            FD_SET(fd, &wfds);
++        if (fd > max)
++            max = fd;
++    }
++    if (n)
++        return n;
++    if (timeout >= 0) {
++        tv.tv_sec = timeout / 1000;
++        tv.tv_usec = (timeout % 1000) * 1000;
++    }
++    sig = s->wake;
++    rc = __WaitSelect_WB(s->base, max + 1, &rfds, &wfds, NULL, timeout >= 0 ? &tv : NULL, &sig);
++    if (rc < 0) {
++        errno = s->err;
++        if (errno == EINTR)
++            sweep(s);
++        return -1;
++    }
++    if (rc == 0 && s->wake && (sig & s->wake)) {
++        /* the caller tries again and finds which socket was closed */
++        sweep(s);
++        errno = EINTR;
++        return -1;
++    }
++    for (i = 0; i < nfds; i++) {
++        if (FD_ISSET(real[i], &rfds))
++            fds[i].revents |= POLLIN;
++        if (FD_ISSET(real[i], &wfds))
++            fds[i].revents |= POLLOUT;
++        n += fds[i].revents != 0;
++    }
++    return n;
++}
++
++/* Sockets only. This replaces the select() of the C library, which does nothing. */
++int select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct timeval *timeout)
++{
++    struct thr *s = self();
++    fd_set *in[3] = { rfds, wfds, efds };
++    fd_set out[3];
++    ULONG sig;
++    int real[FD_SETSIZE];
++    int max = -1, rc, i, k;
++
++    if (s == NULL || s->base == NULL) {
++        errno = ENETDOWN;
++        return -1;
++    }
++    if (nfds > FD_SETSIZE)
++        nfds = FD_SETSIZE;
++    for (k = 0; k < 3; k++)
++        FD_ZERO(&out[k]);
++    for (i = 0; i < nfds; i++) {
++        int fd;
++
++        real[i] = -1;
++        for (k = 0; k < 3; k++) {
++            if (in[k] == NULL || !FD_ISSET(i, in[k]))
++                continue;
++            if (real[i] < 0) {
++                if (use(i, &fd) == NULL || fd >= FD_SETSIZE) {
++                    errno = EBADF;
++                    return -1;
++                }
++                real[i] = fd;
++                if (fd > max)
++                    max = fd;
++            }
++            FD_SET(real[i], &out[k]);
++        }
++    }
++    sig = s->wake;
++    rc = __WaitSelect_WB(s->base, max + 1, rfds ? &out[0] : NULL, wfds ? &out[1] : NULL, efds ? &out[2] : NULL,
++                         timeout, &sig);
++    if (rc < 0) {
++        errno = s->err;
++        if (errno == EINTR)
++            sweep(s);
++        return -1;
++    }
++    if (rc == 0 && s->wake && (sig & s->wake)) {
++        sweep(s);
++        errno = EINTR;
++        return -1;
++    }
++    for (k = 0; k < 3; k++) {
++        if (in[k] == NULL)
++            continue;
++        FD_ZERO(in[k]);
++        for (i = 0; i < nfds; i++)
++            if (real[i] >= 0 && FD_ISSET(real[i], &out[k]))
++                FD_SET(i, in[k]);
++    }
++    return rc;
++}
++
++static int parse_ipv4(const char *src, struct in_addr *dst)
++{
++    unsigned long part[4];
++    int i;
++
++    for (i = 0; i < 4; i++) {
++        char *end;
++
++        if (*src < '0' || *src > '9')
++            return 0;
++        part[i] = strtoul(src, &end, 10);
++        if (part[i] > 255 || end - src > 3 || *end != (i < 3 ? '.' : '\0'))
++            return 0;
++        src = end + 1;
++    }
++    dst->s_addr = htonl((part[0] << 24) | (part[1] << 16) | (part[2] << 8) | part[3]);
++    return 1;
++}
++
++int inet_pton(int af, const char *src, void *dst)
++{
++    struct in_addr a;
++
++    if (af != AF_INET) {
++        errno = EAFNOSUPPORT;
++        return -1;
++    }
++    if (!parse_ipv4(src, &a))
++        return 0;
++    memcpy(dst, &a, sizeof(a));
++    return 1;
++}
++
++const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
++{
++    const unsigned char *b = src;
++    char buf[16];
++
++    if (af != AF_INET) {
++        errno = EAFNOSUPPORT;
++        return NULL;
++    }
++    snprintf(buf, sizeof(buf), "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
++    if (strlen(buf) >= size) {
++        errno = ENOSPC;
++        return NULL;
++    }
++    strcpy(dst, buf);
++    return dst;
++}
++
++static struct addrinfo *make_addrinfo(const struct addrinfo *hints, struct in_addr addr, int port)
++{
++    struct addrinfo *ai = calloc(1, sizeof(*ai) + sizeof(struct sockaddr_in));
++    struct sockaddr_in *sin;
++
++    if (ai == NULL)
++        return NULL;
++    sin = (struct sockaddr_in *)(ai + 1);
++    sin->sin_len = sizeof(*sin);
++    sin->sin_family = AF_INET;
++    sin->sin_port = htons(port);
++    sin->sin_addr = addr;
++    ai->ai_family = AF_INET;
++    ai->ai_socktype = hints && hints->ai_socktype ? hints->ai_socktype : SOCK_STREAM;
++    ai->ai_protocol = hints ? hints->ai_protocol : 0;
++    ai->ai_addrlen = sizeof(*sin);
++    ai->ai_addr = (struct sockaddr *)sin;
++    return ai;
++}
++
++/* Numeric ports only; names go to gethostbyname() of the stack. */
++int getaddrinfo(const char *host, const char *serv, const struct addrinfo *hints, struct addrinfo **res)
++{
++    struct addrinfo *first = NULL, **link = &first;
++    struct in_addr addr;
++    long port = 0;
++
++    *res = NULL;
++    if (hints && hints->ai_family != AF_UNSPEC && hints->ai_family != AF_INET)
++        return EAI_FAMILY;
++    if (host == NULL && serv == NULL)
++        return EAI_NONAME;
++    if (serv) {
++        char *end;
++
++        port = strtol(serv, &end, 10);
++        if (*serv == '\0' || *end != '\0' || port < 0 || port > 65535)
++            return EAI_SERVICE;
++    }
++    if (host == NULL) {
++        addr.s_addr = htonl(hints && (hints->ai_flags & AI_PASSIVE) ? INADDR_ANY : INADDR_LOOPBACK);
++    } else if (!parse_ipv4(host, &addr)) {
++        struct thr *s = self();
++        struct hostent *he;
++        int i;
++
++        if (hints && (hints->ai_flags & AI_NUMERICHOST))
++            return EAI_NONAME;
++        if (strcmp(host, "localhost") == 0) {
++            addr.s_addr = htonl(INADDR_LOOPBACK);
++            goto one;
++        }
++        if (s == NULL || s->base == NULL)
++            return EAI_FAIL;
++        he = __gethostbyname_WB(s->base, (char *)host);
++        if (he == NULL || he->h_addrtype != AF_INET || he->h_addr_list[0] == NULL)
++            return EAI_NONAME;
++        for (i = 0; he->h_addr_list[i]; i++) {
++            memcpy(&addr, he->h_addr_list[i], sizeof(addr));
++            *link = make_addrinfo(hints, addr, port);
++            if (*link == NULL) {
++                freeaddrinfo(first);
++                return EAI_MEMORY;
++            }
++            link = &(*link)->ai_next;
++        }
++        *res = first;
++        return 0;
++    }
++one:
++    first = make_addrinfo(hints, addr, port);
++    if (first == NULL)
++        return EAI_MEMORY;
++    *res = first;
++    return 0;
++}
++
++void freeaddrinfo(struct addrinfo *res)
++{
++    while (res) {
++        struct addrinfo *next = res->ai_next;
++
++        free(res);
++        res = next;
++    }
++}
++
++const char *gai_strerror(int code)
++{
++    switch (code) {
++    case 0:           return "no error";
++    case EAI_FAMILY:  return "address family not supported";
++    case EAI_NONAME:  return "host not known";
++    case EAI_SERVICE: return "service not supported";
++    case EAI_MEMORY:  return "out of memory";
++    case EAI_FAIL:    return "no network stack";
++    default:          return "name resolution failed";
++    }
++}
++
++/* Numeric only. */
++int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
++                char *serv, socklen_t servlen, int flags)
++{
++    const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
++
++    (void)flags;
++    if (sa == NULL || salen < sizeof(*sin) || sa->sa_family != AF_INET)
++        return EAI_FAMILY;
++    if (host && hostlen && inet_ntop(AF_INET, &sin->sin_addr, host, hostlen) == NULL)
++        return EAI_MEMORY;
++    if (serv && servlen && (socklen_t)snprintf(serv, servlen, "%u", ntohs(sin->sin_port)) >= servlen)
++        return EAI_MEMORY;
++    return 0;
++}
++
++int getifaddrs(struct ifaddrs **ifap)
++{
++    *ifap = NULL;
++    errno = ENOSYS;
++    return -1;
++}
++
++void freeifaddrs(struct ifaddrs *ifa)
++{
++    (void)ifa;
++}
++
++/* Static libraries of the SDK may refer to a global base. It stays NULL: nothing here uses it. */
++struct Library *SocketBase;
+diff --git a/aros/include/aros-commodity.h b/aros/include/aros-commodity.h
+new file mode 100644
+index 0000000..9d36458
+--- /dev/null
++++ b/aros/include/aros-commodity.h
+@@ -0,0 +1,21 @@
++#ifndef LLAMA_AROS_COMMODITY_H
++#define LLAMA_AROS_COMMODITY_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Runs fn(argc, argv) on a thread with a stack of `stack` bytes and returns its result. Meanwhile the calling task
++   is listed in Exchange under `name` and calls stop() when a Ctrl-C break arrives or Exchange removes it; a second
++   request ends the program at once. */
++int llama_aros_run(const char *name, const char *title, const char *descr, unsigned long stack,
++                   int (*fn)(int, char **), void (*stop)(void), int argc, char **argv);
++
++/* More for the waiting task to serve: its signals, and what to call when one arrives. Set before llama_aros_run. */
++void llama_aros_also_wait(unsigned long sigs, void (*handle)(void));
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/aros-compat.h b/aros/include/aros-compat.h
+new file mode 100644
+index 0000000..9b09701
+--- /dev/null
++++ b/aros/include/aros-compat.h
+@@ -0,0 +1,26 @@
++/* What the port expects from a POSIX C library and AROS's does not have (aros/aros-compat.c). Force-included. */
++#ifndef SDCPP_AROS_COMPAT_H
++#define SDCPP_AROS_COMPAT_H
++
++#include <time.h>
++
++/* math.h defines INFINITY as a double here */
++#ifdef __cplusplus
++#include <cmath>
++#else
++#include <math.h>
++#endif
++#undef INFINITY
++#define INFINITY __builtin_inff()
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++time_t timegm(struct tm *tm);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/aros-socket.h b/aros/include/aros-socket.h
+new file mode 100644
+index 0000000..5906787
+--- /dev/null
++++ b/aros/include/aros-socket.h
+@@ -0,0 +1,63 @@
++/*
++ * POSIX socket calls for the AROS port, as real functions (aros/aros-socket.c) over bsdsocket.library.
++ *
++ * The SDK reaches bsdsocket.library through function-like macros named socket(), bind(), send() ...,
++ * which rewrite C++ members and std::bind. Files that use sockets are compiled with
++ * BSDSOCKET_NOLIBDEFINES, which leaves the prototypes and no function behind them.
++ * The wrapper headers next to this file bring the prototypes in where POSIX programs expect them.
++ *
++ * The descriptors are not those of the C library and not those of the library either:
++ * close(), fcntl(), read() and write() do not know them. See aros-socket.c.
++ */
++#ifndef LLAMA_AROS_SOCKET_H
++#define LLAMA_AROS_SOCKET_H
++
++#include <sys/types.h>
++#include <sys/time.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
++#include <exec/types.h>
++#include <sys/cdefs.h>
++#include <aros/libcall.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* the SDK's prototypes have no linkage specification of their own */
++#include <proto/bsdsocket.h>
++
++#undef select
++#undef inet_ntoa
++
++struct addrinfo;
++
++int accept4(int s, struct sockaddr *addr, socklen_t *addrlen, int flags);
++int socketpair(int domain, int type, int protocol, int sv[2]);
++
++int getaddrinfo(const char *host, const char *serv, const struct addrinfo *hints, struct addrinfo **res);
++void freeaddrinfo(struct addrinfo *res);
++const char *gai_strerror(int code);
++int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
++                char *serv, socklen_t servlen, int flags);
++const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
++int inet_pton(int af, const char *src, void *dst);
++
++int llama_aros_closesocket(int s);
++int llama_aros_socket_nonblocking(int s, int on);
++
++/* The calling thread gives up its own descriptor of s; the socket stays open for the thread that uses it next. */
++int llama_aros_socket_release(int s);
++/* The calling thread takes a descriptor of s. Any other call does that too when it is needed. */
++int llama_aros_socket_obtain(int s);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* LLAMA_AROS_SOCKET_H */
++
++/* <clib/bsdsocket_protos.h> defines these two whatever is asked */
++#undef select
++#undef inet_ntoa
+diff --git a/aros/include/arpa/inet.h b/aros/include/arpa/inet.h
+new file mode 100644
+index 0000000..c221abd
+--- /dev/null
++++ b/aros/include/arpa/inet.h
+@@ -0,0 +1,7 @@
++#ifndef LLAMA_AROS_WRAP_ARPA_INET_H
++#define LLAMA_AROS_WRAP_ARPA_INET_H
++#include <pthread.h>
++#include <sys/socket.h>
++#include_next <arpa/inet.h>
++#include <aros-socket.h>
++#endif
+diff --git a/aros/include/ifaddrs.h b/aros/include/ifaddrs.h
+new file mode 100644
+index 0000000..071ee97
+--- /dev/null
++++ b/aros/include/ifaddrs.h
+@@ -0,0 +1,26 @@
++/* AROS has no getifaddrs(): this one reports no interface. */
++#ifndef LLAMA_AROS_IFADDRS_H
++#define LLAMA_AROS_IFADDRS_H
++
++#include <sys/socket.h>
++
++struct ifaddrs {
++    struct ifaddrs  *ifa_next;
++    char            *ifa_name;
++    unsigned int     ifa_flags;
++    struct sockaddr *ifa_addr;
++    struct sockaddr *ifa_netmask;
++    struct sockaddr *ifa_dstaddr;
++    void            *ifa_data;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int getifaddrs(struct ifaddrs **ifap);
++void freeifaddrs(struct ifaddrs *ifa);
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/netdb.h b/aros/include/netdb.h
+new file mode 100644
+index 0000000..6c2fd41
+--- /dev/null
++++ b/aros/include/netdb.h
+@@ -0,0 +1,9 @@
++#ifndef LLAMA_AROS_WRAP_NETDB_H
++#define LLAMA_AROS_WRAP_NETDB_H
++#include <pthread.h>
++#include <sys/socket.h>
++#include_next <netdb.h>
++#include <aros-socket.h>
++/* the SDK's h_errno needs a global SocketBase; there is none */
++#undef h_errno
++#endif
+diff --git a/aros/include/poll.h b/aros/include/poll.h
+new file mode 100644
+index 0000000..5e78d17
+--- /dev/null
++++ b/aros/include/poll.h
+@@ -0,0 +1,28 @@
++/* poll() for sockets of aros-socket.c only. AROS has no poll(). */
++#ifndef LLAMA_AROS_POLL_H
++#define LLAMA_AROS_POLL_H
++
++#define POLLIN   0x0001
++#define POLLPRI  0x0002
++#define POLLOUT  0x0004
++#define POLLERR  0x0008
++#define POLLHUP  0x0010
++#define POLLNVAL 0x0020
++
++typedef unsigned int nfds_t;
++
++struct pollfd {
++    int   fd;
++    short events;
++    short revents;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int poll(struct pollfd *fds, nfds_t nfds, int timeout);
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/sys/socket.h b/aros/include/sys/socket.h
+new file mode 100644
+index 0000000..fbf34cf
+--- /dev/null
++++ b/aros/include/sys/socket.h
+@@ -0,0 +1,7 @@
++#ifndef LLAMA_AROS_WRAP_SYS_SOCKET_H
++#define LLAMA_AROS_WRAP_SYS_SOCKET_H
++/* <pthread.h> first: seen after the bsdsocket prototypes it wraps connect(), send() ... in macros. */
++#include <pthread.h>
++#include_next <sys/socket.h>
++#include <aros-socket.h>
++#endif
+diff --git a/examples/cli/CMakeLists.txt b/examples/cli/CMakeLists.txt
+index 0707850..6811676 100644
+--- a/examples/cli/CMakeLists.txt
++++ b/examples/cli/CMakeLists.txt
+@@ -20,6 +20,9 @@ install(TARGETS ${TARGET} RUNTIME)
+ target_link_libraries(${TARGET} PRIVATE stable-diffusion zip ${CMAKE_THREAD_LIBS_INIT})
+ sd_add_download(${TARGET})
+ target_compile_features(${TARGET} PUBLIC c_std_11 cxx_std_17)
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME StableDiffusionCpp)
++endif()
+ 
+ set(SD_DGL_BUILTIN_CATALOG "${PROJECT_SOURCE_DIR}/docs/dgl-builtins.md")
+ add_custom_target(dgl-update-builtins
+diff --git a/examples/server/CMakeLists.txt b/examples/server/CMakeLists.txt
+index bb3e281..c40c7ed 100644
+--- a/examples/server/CMakeLists.txt
++++ b/examples/server/CMakeLists.txt
+@@ -127,4 +127,15 @@ if(WIN32 AND NOT MSVC)
+     target_link_libraries(${TARGET} PRIVATE ws2_32)
+ endif()
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # cpp-httplib on the port's socket functions over bsdsocket.library
++    target_sources(${TARGET} PRIVATE
++        "${PROJECT_SOURCE_DIR}/aros/aros-socket.c"
++        "${PROJECT_SOURCE_DIR}/aros/aros-commodity.c")
++    target_compile_definitions(${TARGET} PRIVATE BSDSOCKET_NOLIBDEFINES)
++    # std::filesystem only understands POSIX paths: posixc's POSIX path mode ("/RAM/x" is "RAM:x")
++    target_link_options(${TARGET} PRIVATE -nix)
++    set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME SDServer)
++endif()
++
+ target_compile_features(${TARGET} PUBLIC c_std_11 cxx_std_17)
+diff --git a/examples/server/main.cpp b/examples/server/main.cpp
+index 49da759..2710bbc 100644
+--- a/examples/server/main.cpp
++++ b/examples/server/main.cpp
+@@ -274,7 +274,35 @@ void sd_log_cb(enum sd_log_level_t level, const char* log, void* data) {
+     log_print(level, log, svr_params->log_level, svr_params->color);
+ }
+ 
++#ifdef __AROS__
++#include "aros-commodity.h"
++
++// The server runs on a thread with an 8 MB stack (its threads inherit it); the program's first task waits for the
++// Ctrl-C break and for Exchange, which a thread cannot do (the thread library's waits take the break signal), and
++// stops the server. Nothing delivers SIGINT on AROS.
++static std::atomic<SDHttpServer*> aros_server{nullptr};
++
++extern "C" void sd_server_aros_break(void) {
++    if (SDHttpServer* svr = aros_server.load()) {
++        svr->stop();
++    }
++}
++
++static int sd_server_main(int argc, const char** argv);
++
++static int sd_server_entry(int argc, char** argv) {
++    return sd_server_main(argc, const_cast<const char**>(argv));
++}
++
+ int main(int argc, const char** argv) {
++    return llama_aros_run("SDServer", "stable-diffusion.cpp server", "OpenAI, sdapi and sdcpp image API",
++                          8UL * 1024 * 1024, sd_server_entry, sd_server_aros_break, argc, const_cast<char**>(argv));
++}
++
++static int sd_server_main(int argc, const char** argv) {
++#else
++int main(int argc, const char** argv) {
++#endif
+     if (argc > 1 && std::string(argv[1]) == "--version") {
+         std::cout << version_string() << "\n";
+         return EXIT_SUCCESS;
+@@ -348,6 +376,9 @@ int main(int argc, const char** argv) {
+     std::thread async_worker(async_job_worker, std::ref(runtime));
+ 
+     SDHttpServer svr(svr_params);
++#ifdef __AROS__
++    aros_server = &svr;
++#endif
+ 
+     std::string index_html;
+ #ifdef HAVE_INDEX_HTML
+@@ -398,6 +429,9 @@ int main(int argc, const char** argv) {
+         exit_code = 1;
+     }
+ 
++#ifdef __AROS__
++    aros_server = nullptr;
++#endif
+     {
+         std::lock_guard<std::mutex> lock(async_job_manager.mutex);
+         async_job_manager.stop = true;
+diff --git a/src/core/util.cpp b/src/core/util.cpp
+index 3bc2816..7a58853 100644
+--- a/src/core/util.cpp
++++ b/src/core/util.cpp
+@@ -198,7 +198,9 @@ std::unique_ptr<MmapWrapper> MmapWrapper::create(const std::string& filename, bo
+ #else  // Unix
+ #include <dirent.h>
+ #include <fcntl.h>
++#ifndef __AROS__
+ #include <sys/mman.h>
++#endif
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -212,6 +214,12 @@ bool is_directory(const std::string& path) {
+     return (stat(path.c_str(), &buffer) == 0 && S_ISDIR(buffer.st_mode));
+ }
+ 
++#ifdef __AROS__
++// AROS has no mmap: the model loader reads the files instead (its fallback when this returns nothing)
++std::unique_ptr<MmapWrapper> MmapWrapper::create(const std::string&, bool) {
++    return nullptr;
++}
++#else
+ struct MmapFlags {
+     bool sequential;
+     bool populate;
+@@ -323,6 +331,7 @@ std::unique_ptr<MmapWrapper> MmapWrapper::create(const std::string& filename, bo
+ 
+     return std::make_unique<MmapWrapperImpl>(mapped_data, file_size, file_descriptor);
+ }
++#endif  // __AROS__
+ 
+ #endif
+ 
+diff --git a/src/dgl/context.cpp b/src/dgl/context.cpp
+index 30666a3..859029f 100644
+--- a/src/dgl/context.cpp
++++ b/src/dgl/context.cpp
+@@ -67,7 +67,12 @@ namespace sd::dgl {
+         size_t end                      = 0;
+         long double gib                 = 0;
+         try {
++#ifdef __AROS__
++            // AROS's libstdc++ has no std::stold(const std::string&)
++            gib = std::stod(value, &end);
++#else
+             gib = std::stold(value, &end);
++#endif
+         } catch (const std::exception&) {
+             throw std::runtime_error("max_ram expects a nonnegative number of GiB");
+         }
+diff --git a/src/dgl/ops/ffmpeg_process.cpp b/src/dgl/ops/ffmpeg_process.cpp
+index 4de082c..db2bf89 100644
+--- a/src/dgl/ops/ffmpeg_process.cpp
++++ b/src/dgl/ops/ffmpeg_process.cpp
+@@ -1,5 +1,18 @@
+ #include "dgl/ops/ffmpeg_process.h"
+ 
++#ifdef __AROS__
++// AROS has no posix_spawn/pipe subprocesses: FFmpeg is never available, as when upstream finds no ffmpeg executable
++namespace sd::dgl::ops {
++    bool ffmpeg_available(bool) {
++        return false;
++    }
++
++    FFmpegOutput run_ffmpeg(const std::vector<std::filesystem::path>&, const std::vector<uint8_t>&, size_t) {
++        return {};
++    }
++}
++#else
++
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
+@@ -440,3 +453,4 @@ namespace sd::dgl::ops {
+         return {true, std::move(output)};
+     }
+ }
++#endif  // __AROS__
+diff --git a/src/name_conversion.cpp b/src/name_conversion.cpp
+index ea81c90..04268a0 100644
+--- a/src/name_conversion.cpp
++++ b/src/name_conversion.cpp
+@@ -1,5 +1,6 @@
+ #include <initializer_list>
+ #include <map>
++#include <set>
+ #include <unordered_map>
+ #include <unordered_set>
+ 
+diff --git a/thirdparty/httplib.h b/thirdparty/httplib.h
+index 0ab8787..d140aa6 100644
+--- a/thirdparty/httplib.h
++++ b/thirdparty/httplib.h
+@@ -263,7 +263,9 @@ using socklen_t = int;
+ #include <netinet/tcp.h>
+ #include <poll.h>
+ #include <pthread.h>
++#ifndef __AROS__
+ #include <sys/mman.h>
++#endif
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+@@ -3464,6 +3466,35 @@ inline bool mmap::open(const char *path) {
+     close();
+     return false;
+   }
++#elif defined(__AROS__)
++  // no mmap: the file is read into memory
++  fd_ = ::open(path, O_RDONLY);
++  if (fd_ == -1) { return false; }
++
++  struct stat sb;
++  if (fstat(fd_, &sb) == -1 || !S_ISREG(sb.st_mode)) {
++    close();
++    return false;
++  }
++  size_ = static_cast<size_t>(sb.st_size);
++  if (size_ == 0) {
++    close();
++    is_open_empty_file = true;
++    return true;
++  }
++  addr_ = ::malloc(size_);
++  if (addr_ == nullptr) {
++    close();
++    return false;
++  }
++  for (size_t got = 0; got < size_;) {
++    auto n = ::read(fd_, static_cast<char *>(addr_) + got, size_ - got);
++    if (n <= 0) {
++      close();
++      return false;
++    }
++    got += static_cast<size_t>(n);
++  }
+ #else
+   fd_ = ::open(path, O_RDONLY);
+   if (fd_ == -1) { return false; }
+@@ -3518,7 +3549,11 @@ inline void mmap::close() {
+   is_open_empty_file = false;
+ #else
+   if (addr_ != nullptr) {
++#ifdef __AROS__
++    ::free(addr_);
++#else
+     munmap(addr_, size_);
++#endif
+     addr_ = nullptr;
+   }
+ 
+@@ -3532,6 +3567,8 @@ inline void mmap::close() {
+ inline int close_socket(socket_t sock) {
+ #ifdef _WIN32
+   return closesocket(sock);
++#elif defined(__AROS__)
++  return llama_aros_closesocket(sock);
+ #else
+   return close(sock);
+ #endif
+@@ -4347,6 +4384,8 @@ inline void set_nonblocking(socket_t sock, bool nonblocking) {
+ #ifdef _WIN32
+   auto flags = nonblocking ? 1UL : 0UL;
+   ioctlsocket(sock, FIONBIO, &flags);
++#elif defined(__AROS__)
++  llama_aros_socket_nonblocking(sock, nonblocking);
+ #else
+   auto flags = fcntl(sock, F_GETFL, 0);
+   fcntl(sock, F_SETFL,
+@@ -8386,8 +8425,17 @@ inline bool Server::listen_internal() {
+       detail::set_socket_opt_time(sock, SOL_SOCKET, SO_SNDTIMEO,
+                                   write_timeout_sec_, write_timeout_usec_);
+ 
++#if defined(__AROS__)
++      // a descriptor is only good on one thread: this one gives the socket up, the worker takes it
++      llama_aros_socket_release(sock);
++      if (!task_queue->enqueue([this, sock]() {
++            llama_aros_socket_obtain(sock);
++            process_and_close_socket(sock);
++          })) {
++#else
+       if (!task_queue->enqueue(
+               [this, sock]() { process_and_close_socket(sock); })) {
++#endif
+         output_error_log(Error::ResourceExhaustion, nullptr);
+         detail::shutdown_socket(sock);
+         detail::close_socket(sock);
+diff --git a/thirdparty/miniz.h b/thirdparty/miniz.h
+index 71958cc..07dc6b9 100644
+--- a/thirdparty/miniz.h
++++ b/thirdparty/miniz.h
+@@ -4962,7 +4962,11 @@ static int mz_mkdir(const char *pDirname) {
+ #define MZ_FILE_STAT_STRUCT stat64
+ #define MZ_FILE_STAT stat64
+ #define MZ_FFLUSH fflush
++#if defined(__AROS__)
++#define MZ_FREOPEN(p, m, s) freopen(p, m, s)
++#else
+ #define MZ_FREOPEN(p, m, s) freopen64(p, m, s)
++#endif
+ #define MZ_DELETE_FILE remove
+ #define MZ_MKDIR(d) mkdir(d, 0755)
+ 

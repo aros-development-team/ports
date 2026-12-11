@@ -1,0 +1,77 @@
+# Copyright 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+PACKAGE      := stable-diffusion.cpp
+VERSION      := master-1218-1f84309
+REPOSITORIES := github://leejet/stable-diffusion.cpp/archive
+PATCHSPEC    := $(PACKAGE)-$(VERSION)-aros.diff:$(PACKAGE)-$(VERSION):-p1
+SDSRCDIR     := $(PORTSDIR)/stablediffusion/$(PACKAGE)-$(VERSION)
+
+# upstream takes ggml as a git submodule, so its release archive has none: the commit it pins
+GGMLVERSION      := 5db9ef67837ac4595b7d1470ef8070bf6c69b0f3
+GGMLREPOSITORIES := github://leejet/ggml/archive
+GGMLPATCHSPEC    := ggml-$(GGMLVERSION)-aros.diff:ggml-$(GGMLVERSION):-p1
+GGMLSRCDIR       := $(PORTSDIR)/stablediffusion/ggml-$(GGMLVERSION)
+
+TARGETDIR    := $(AROS_CONTRIB)/MultiMedia/Gfx/StableDiffusionCpp
+
+#MM- ports-graphics-x86_64 : ports-graphics-stablediffusion
+
+#MM- ports-graphics-stablediffusion : ports-graphics-stablediffusion-generic ports-graphics-stablediffusion-avx2 ports-graphics-stablediffusion-drawericon ports-graphics-stablediffusion-avx2-drawericon
+
+#MM- ports-graphics-stablediffusion-fetch : ports-graphics-stablediffusion-sd-fetch ports-graphics-stablediffusion-ggml-fetch
+
+#MM ports-graphics-stablediffusion-generic : includes linklibs ports-graphics-stablediffusion-fetch
+#MM ports-graphics-stablediffusion-avx2 : includes linklibs ports-graphics-stablediffusion-fetch
+
+SD_OPTIONS := \
+    -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DSD_GGML_SOURCE_DIR=$(GGMLSRCDIR) \
+    -DSD_OPENSSL=OFF \
+    -DSD_WEBP=OFF \
+    -DSD_WEBM=OFF \
+    -DSD_SERVER_BUILD_FRONTEND=OFF \
+    -DGGML_NATIVE=OFF \
+    -DGGML_OPENMP=OFF \
+    -DGGML_CCACHE=OFF
+
+# the programs every x86_64 processor runs
+SD_GENERIC_OPTIONS := $(SD_OPTIONS) \
+    -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF
+
+# the same programs for processors with AVX2, FMA, F16C and BMI2
+SD_AVX2_OPTIONS := $(SD_OPTIONS) \
+    -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+
+SD_PROGRAMS    := StableDiffusionCpp SDServer
+SD_GENERIC_GEN := $(GENDIR)/$(CURDIR)/generic
+SD_AVX2_GEN    := $(GENDIR)/$(CURDIR)/avx2
+
+%fetch mmake=ports-graphics-stablediffusion-sd-fetch archive=$(VERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \
+       patches_specs=$(PATCHSPEC)
+
+%fetch mmake=ports-graphics-stablediffusion-ggml-fetch archive=$(GGMLVERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=$(GGMLREPOSITORIES) suffixes="tar.gz" \
+       patches_specs=$(GGMLPATCHSPEC)
+
+%create_patch mmake=ports-graphics-stablediffusion-create-patch \
+       archive=$(VERSION) srcdir=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/stablediffusion suffixes="tar.gz"
+
+%build_with_cmake mmake=ports-graphics-stablediffusion-generic package=generic \
+       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(SD_GENERIC_OPTIONS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR) && cd $(SD_GENERIC_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/"
+
+%build_with_cmake mmake=ports-graphics-stablediffusion-avx2 package=avx2 \
+       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(SD_AVX2_OPTIONS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/AVX2 && cd $(SD_AVX2_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/AVX2/"
+
+%build_icons mmake=ports-graphics-stablediffusion-drawericon icons=StableDiffusionCpp dir=$(TARGETDIR)/..
+
+%build_icons mmake=ports-graphics-stablediffusion-avx2-drawericon icons=AVX2 dir=$(TARGETDIR)
+
+%common

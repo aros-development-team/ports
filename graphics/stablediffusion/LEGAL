@@ -1,0 +1,11 @@
+Licence of stable-diffusion.cpp:
+MIT License, Copyright (c) 2023 leejet
+
+Licence of ggml:
+MIT License, Copyright (c) 2023-2026 The ggml authors
+
+The source archives carry the licences of the code they bundle (cpp-httplib, nlohmann/json, stb, zip,
+oniguruma, utf8proc and others).
+
+Origin: https://github.com/leejet/stable-diffusion.cpp
+        https://github.com/leejet/ggml

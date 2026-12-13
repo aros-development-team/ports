@@ -262,7 +262,7 @@ index 0c7543f4..149d218b 100644
  
 +#ifdef YQ2_STATIC_LINK
 +/* Static build (AROS): the game module is linked into the executable
-+ * instead of dlopen'd from baseq2/game.so — elf.library dlopen isn't
++ * instead of dlopen'd from baseq2/game.so - elf.library dlopen isn't
 + * available. Call the linked GetGameAPI directly. */
 +extern void *GetGameAPI(void *import);
 +
@@ -353,6 +353,130 @@ index 0c7543f4..149d218b 100644
  
  /* ================================================================ */
  
+diff --git a/src/client/cl_image.c b/src/client/cl_image.c
+index 1de83dc..85374c2 100644
+--- a/src/client/cl_image.c
++++ b/src/client/cl_image.c
+@@ -39,6 +39,14 @@
+ #define STBI_NO_THREAD_LOCALS
+ // include implementation part of stb_image into this file
+ #define STB_IMAGE_IMPLEMENTATION
++#ifdef YQ2_STATIC_LINK
++/* Static build (AROS): the client and the renderer are one executable
++ * and each carries its own copy of this implementation, so keep the
++ * symbols out of the global namespace. Most of the interface then goes
++ * unused in either file. */
++#define STB_IMAGE_STATIC
++#pragma GCC diagnostic ignored "-Wunused-function"
++#endif
+ #include "refresh/files/stb_image.h"
+ 
+ static const byte *
+diff --git a/src/client/menu/videomenu.c b/src/client/menu/videomenu.c
+index 3f3ec91..9058d36 100644
+--- a/src/client/menu/videomenu.c
++++ b/src/client/menu/videomenu.c
+@@ -186,7 +186,10 @@ typedef struct
+ } mode;
+ 
+ // Sorted by string.
+-mode modes[] = {
++/* Static: the AROS build links the client, the game and the gl1
++ * renderer into one executable, where this would collide with the
++ * gl1 renderer's unrelated `glmode_t modes[]'. */
++static mode modes[] = {
+ 	{ 0, "[320 240   ]" },
+ 	{ 1, "[400 300   ]" },
+ 	{ 2, "[512 384   ]" },
+diff --git a/src/client/refresh/files/common.c b/src/client/refresh/files/common.c
+index eba3fd3..c354943 100644
+--- a/src/client/refresh/files/common.c
++++ b/src/client/refresh/files/common.c
+@@ -41,6 +41,10 @@ R_Printf(int level, const char* msg, ...)
+ 	va_end(argptr);
+ }
+ 
++#ifndef YQ2_STATIC_LINK
++/* Static build (AROS): the client's versions of these four are linked in
++ * already, and the shared sources this file exists for are taken from the
++ * client as well. */
+ void
+ Sys_Error(const char *error, ...)
+ {
+@@ -84,6 +88,7 @@ Com_Error(int code, const char *fmt, ...)
+ 
+ 	ri.Sys_Error(code, "%s", text);
+ }
++#endif
+ 
+ /* shared variables */
+ refdef_t r_newrefdef;
+diff --git a/src/client/refresh/files/stb.c b/src/client/refresh/files/stb.c
+index a9d4cc6..9319ac3 100644
+--- a/src/client/refresh/files/stb.c
++++ b/src/client/refresh/files/stb.c
+@@ -41,6 +41,14 @@
+ #define STBI_NO_THREAD_LOCALS
+ // include implementation part of stb_image into this file
+ #define STB_IMAGE_IMPLEMENTATION
++#ifdef YQ2_STATIC_LINK
++/* Static build (AROS): the client and the renderer are one executable
++ * and each carries its own copy of this implementation, so keep the
++ * symbols out of the global namespace. Most of the interface then goes
++ * unused in either file. */
++#define STB_IMAGE_STATIC
++#pragma GCC diagnostic ignored "-Wunused-function"
++#endif
+ #include "stb_image.h"
+ 
+ // include resize implementation
+diff --git a/src/client/refresh/gl1/gl1_image.c b/src/client/refresh/gl1/gl1_image.c
+index 757857d..0db5d1e 100644
+--- a/src/client/refresh/gl1/gl1_image.c
++++ b/src/client/refresh/gl1/gl1_image.c
+@@ -69,7 +69,10 @@ typedef struct
+ 	int minimize, maximize;
+ } glmode_t;
+ 
+-glmode_t modes[] = {
++/* Static: the AROS build links the client, the game and the gl1
++ * renderer into one executable, where this would collide with the
++ * video menu's unrelated `mode modes[]'. */
++static glmode_t modes[] = {
+ 	{"GL_NEAREST", GL_NEAREST, GL_NEAREST},
+ 	{"GL_LINEAR", GL_LINEAR, GL_LINEAR},
+ 	{"GL_NEAREST_MIPMAP_NEAREST", GL_NEAREST_MIPMAP_NEAREST, GL_NEAREST},
+diff --git a/src/client/refresh/gl1/gl1_main.c b/src/client/refresh/gl1/gl1_main.c
+index 9f88c28..7c482d1 100644
+--- a/src/client/refresh/gl1/gl1_main.c
++++ b/src/client/refresh/gl1/gl1_main.c
+@@ -133,6 +133,18 @@ cvar_t *gl_anisotropic;
+ cvar_t *r_lockpvs;
+ cvar_t *gl_msaa_samples;
+ 
++#ifdef YQ2_STATIC_LINK
++/* Static build (AROS): the client and this renderer are one executable,
++ * so the client's definitions of these are used. They name the same
++ * cvars either way. */
++extern cvar_t *vid_fullscreen;
++extern cvar_t *vid_gamma;
++
++extern cvar_t *gl1_stereo;
++extern cvar_t *gl1_stereo_separation;
++cvar_t *gl1_stereo_anaglyph_colors;
++extern cvar_t *gl1_stereo_convergence;
++#else
+ cvar_t *vid_fullscreen;
+ cvar_t *vid_gamma;
+ 
+@@ -140,6 +152,7 @@ cvar_t *gl1_stereo;
+ cvar_t *gl1_stereo_separation;
+ cvar_t *gl1_stereo_anaglyph_colors;
+ cvar_t *gl1_stereo_convergence;
++#endif
+ 
+ static cvar_t *gl_znear;
+ static cvar_t *gl1_waterwarp;
 diff --git a/src/client/sound/sdl.c b/src/client/sound/sdl.c
 index b99fa8d9..1efeca49 100644
 --- a/src/client/sound/sdl.c
@@ -415,6 +539,50 @@ index 6768cef4..d144fc0c 100644
  }
  
  /*
+diff --git a/src/game/g_main.c b/src/game/g_main.c
+index 59a6264..6076aa1 100644
+--- a/src/game/g_main.c
++++ b/src/game/g_main.c
+@@ -49,11 +49,21 @@ cvar_t *timelimit;
+ cvar_t *password;
+ cvar_t *spectator_password;
+ cvar_t *needpass;
++#ifdef YQ2_STATIC_LINK
++/* Static build (AROS): the client and the game are one executable, so
++ * the server's definition is used instead of a second one here. */
++extern cvar_t *maxclients;
++#else
+ cvar_t *maxclients;
++#endif
+ cvar_t *maxspectators;
+ cvar_t *maxentities;
+ cvar_t *g_select_empty;
++#ifdef YQ2_STATIC_LINK
++extern cvar_t *dedicated;
++#else
+ cvar_t *dedicated;
++#endif
+ cvar_t *g_footsteps;
+ cvar_t *g_monsterfootsteps;
+ cvar_t *g_fix_triggered;
+@@ -147,6 +157,9 @@ GetGameAPI(const game_import_t *import)
+  * this is only here so the functions
+  * in shared source files can link
+  */
++#ifndef YQ2_STATIC_LINK
++/* Static build (AROS): the client's Sys_Error() and Com_Printf() are
++ * linked in already, and every call in this module reaches them. */
+ void
+ Sys_Error(const char *error, ...)
+ {
+@@ -172,6 +185,7 @@ Com_Printf(const char *msg, ...)
+ 
+ 	gi.dprintf("%s", text);
+ }
++#endif
+ 
+ /* ====================================================================== */
+ 
 diff --git a/src/backends/unix/aros_netstub.c b/src/backends/unix/aros_netstub.c
 new file mode 100644
 index 00000000..daf72975
@@ -425,7 +593,7 @@ index 00000000..daf72975
 + * AROS: libnet provides the core BSD socket calls (socket/bind/sendto/
 + * recvfrom/select/...) but not these resolver/format helpers. Provide
 + * them here. inet_ntop/inet_pton get real IPv4 implementations (used for
-+ * address logging); getaddrinfo/getnameinfo are stubbed — real
++ * address logging); getaddrinfo/getnameinfo are stubbed - real
 + * multiplayer name resolution is a later refinement, single-player only
 + * uses the in-memory loopback path.
 + *

@@ -50,9 +50,11 @@ YQUAKE2_MAKE_OPTS := \
     SDLLDFLAGS="$(YQUAKE2_SDL2_LIBS)"
 
 # Static link: all objects, dropping the game's and renderer's duplicate
-# copies of the shared helpers (shared/flash/rand/hunk - identical code)
-# so only the client's survive. --allow-multiple-definition mops up the
-# remaining benign dups (stb_image, md4, AROS startup).
+# copies of the shared helpers (shared/flash/rand/md4/hunk - identical
+# code) so only the client's survive. The remaining clashes are resolved
+# in the sources, so no --allow-multiple-definition is needed and a new
+# one is a link error rather than a symbol silently bound to the wrong
+# definition.
 YQUAKE2_LIBS := $(YQUAKE2_SDL2_LIBS) -lnet -lstdc -lautoinit -lamiga \
     -larossupport -laros -lstdc -lm
 
@@ -88,12 +90,12 @@ ports-game-yquake2 :
 	( cd $(YQUAKE2_SRCDIR) && \
 	  { find build/release/client -name '*.o'; \
 	    find build/release/baseq2 -name '*.o' | grep -vE 'common/shared/(shared|flash|rand)\.o$$'; \
-	    find build/release/ref_gl1 -name '*.o' | grep -vE 'common/shared/shared\.o$$|unix/shared/hunk\.o$$'; \
+	    find build/release/ref_gl1 -name '*.o' | grep -vE 'common/shared/shared\.o$$|common/md4\.o$$|unix/shared/hunk\.o$$'; \
 	  } > build/q2objs.txt && \
 	  $(CC) $(TARGET_SYSROOT) $(CFLAGS) $(YQUAKE2_LDARCH) \
-	    -Wl,-e,__startup_entry -Wl,--allow-multiple-definition \
+	    -Wl,-e,__startup_entry \
 	    -Wl,--defsym,__eh_frame_start=0 -Wl,--defsym,__eh_frame_end=0 \
-	    $(AROS_DEVELOPER)/lib/startup.o @build/q2objs.txt \
+	    @build/q2objs.txt \
 	    -o release/quake2 \
 	    -L$(AROS_DEVELOPER)/lib $(YQUAKE2_LIBS) )
 	$(MKDIR) $(TARGETDIR)

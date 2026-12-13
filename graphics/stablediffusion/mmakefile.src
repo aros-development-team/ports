@@ -4,34 +4,43 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 PACKAGE      := stable-diffusion.cpp
 VERSION      := master-1218-1f84309
-REPOSITORIES := github://leejet/stable-diffusion.cpp/archive
+REPOSITORIES := github://leejet/stable-diffusion.cpp/archive/$(VERSION)
 PATCHSPEC    := $(PACKAGE)-$(VERSION)-aros.diff:$(PACKAGE)-$(VERSION):-p1
 SDSRCDIR     := $(PORTSDIR)/stablediffusion/$(PACKAGE)-$(VERSION)
 
 # upstream takes ggml as a git submodule, so its release archive has none: the commit it pins
 GGMLVERSION      := 5db9ef67837ac4595b7d1470ef8070bf6c69b0f3
-GGMLREPOSITORIES := github://leejet/ggml/archive
+GGMLREPOSITORIES := github://leejet/ggml/archive/$(GGMLVERSION)
 GGMLPATCHSPEC    := ggml-$(GGMLVERSION)-aros.diff:ggml-$(GGMLVERSION):-p1
 GGMLSRCDIR       := $(PORTSDIR)/stablediffusion/ggml-$(GGMLVERSION)
+
+# libwebp and libwebm are submodules of upstream too: the commits it pins
+WEBPVERSION      := 0c9546f7efc61eac7f79ae115c3f99c91c21c443
+WEBMVERSION      := 5bf12267eea773a32fcf4949de52b0add158a8d5
+WEBPSRCDIR       := $(PORTSDIR)/stablediffusion/libwebp-$(WEBPVERSION)
+WEBMSRCDIR       := $(PORTSDIR)/stablediffusion/libwebm-$(WEBMVERSION)
 
 TARGETDIR    := $(AROS_CONTRIB)/MultiMedia/Gfx/StableDiffusionCpp
 
 #MM- ports-graphics-x86_64 : ports-graphics-stablediffusion
 
-#MM- ports-graphics-stablediffusion : ports-graphics-stablediffusion-generic ports-graphics-stablediffusion-avx2 ports-graphics-stablediffusion-drawericon ports-graphics-stablediffusion-avx2-drawericon
+#MM- ports-graphics-stablediffusion : ports-graphics-stablediffusion-generic ports-graphics-stablediffusion-avx2 ports-graphics-stablediffusion-drawericon ports-graphics-stablediffusion-avx2-drawericon ports-graphics-stablediffusion-vulkan ports-graphics-stablediffusion-vulkan-drawericon
 
-#MM- ports-graphics-stablediffusion-fetch : ports-graphics-stablediffusion-sd-fetch ports-graphics-stablediffusion-ggml-fetch
+#MM- ports-graphics-stablediffusion-fetch : ports-graphics-stablediffusion-sd-fetch ports-graphics-stablediffusion-ggml-fetch ports-graphics-stablediffusion-webp-fetch ports-graphics-stablediffusion-webm-fetch
 
-#MM ports-graphics-stablediffusion-generic : includes linklibs ports-graphics-stablediffusion-fetch
-#MM ports-graphics-stablediffusion-avx2 : includes linklibs ports-graphics-stablediffusion-fetch
+#MM ports-graphics-stablediffusion-generic : includes linklibs contrib-openssl ports-graphics-stablediffusion-fetch
+#MM ports-graphics-stablediffusion-avx2 : includes linklibs contrib-openssl ports-graphics-stablediffusion-fetch
+#MM ports-graphics-stablediffusion-vulkan : includes linklibs contrib-openssl workbench-libs-vulkan-linklib ports-graphics-stablediffusion-fetch ports-graphics-stablediffusion-vkheaders-fetch ports-graphics-stablediffusion-spirvheaders-fetch
 
 SD_OPTIONS := \
     -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF \
     -DBUILD_SHARED_LIBS=OFF \
     -DSD_GGML_SOURCE_DIR=$(GGMLSRCDIR) \
-    -DSD_OPENSSL=OFF \
-    -DSD_WEBP=OFF \
-    -DSD_WEBM=OFF \
+    -DSD_OPENSSL=ON \
+    -DOPENSSL_ROOT_DIR=$(AROS_DEVELOPER) \
+    -DOPENSSL_USE_STATIC_LIBS=ON \
+    -DSD_WEBP_SOURCE_DIR=$(WEBPSRCDIR) \
+    -DSD_WEBM_SOURCE_DIR=$(WEBMSRCDIR) \
     -DSD_SERVER_BUILD_FRONTEND=OFF \
     -DGGML_NATIVE=OFF \
     -DGGML_OPENMP=OFF \
@@ -45,30 +54,82 @@ SD_GENERIC_OPTIONS := $(SD_OPTIONS) \
 SD_AVX2_OPTIONS := $(SD_OPTIONS) \
     -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON
 
+# the AVX2 programs with the Vulkan backend, for a graphics card with a Vulkan driver.
+# The shaders are compiled while building: that takes glslc on the build machine, and without one
+# these programs are left out. ggml uses the C++ Vulkan headers and the SPIR-V headers, which the
+# AROS SDK does not have in a usable form: both come from their Khronos releases.
+SD_GLSLC         := $(shell which glslc 2>/dev/null)
+VKHEADERSVERSION := 1.4.354
+VKHEADERSDIR     := $(PORTSDIR)/stablediffusion/Vulkan-Headers-$(VKHEADERSVERSION)
+SPIRVVERSION     := vulkan-sdk-1.4.321.0
+SPIRVHEADERSDIR  := $(PORTSDIR)/stablediffusion/SPIRV-Headers-$(SPIRVVERSION)
+SD_VULKAN_OPTIONS := $(SD_AVX2_OPTIONS) \
+    -DSD_VULKAN=ON \
+    -DVulkan_GLSLC_EXECUTABLE=$(SD_GLSLC) \
+    -DVulkan_INCLUDE_DIR=$(VKHEADERSDIR)/include \
+    -DVulkan_LIBRARY=$(AROS_LIB)/libvulkan.a \
+    -DGGML_VULKAN_SPIRV_INCLUDE_DIR=$(SPIRVHEADERSDIR)/include
+
 SD_PROGRAMS    := StableDiffusionCpp SDServer
 SD_GENERIC_GEN := $(GENDIR)/$(CURDIR)/generic
 SD_AVX2_GEN    := $(GENDIR)/$(CURDIR)/avx2
+SD_VULKAN_GEN  := $(GENDIR)/$(CURDIR)/vulkan
 
-%fetch mmake=ports-graphics-stablediffusion-sd-fetch archive=$(VERSION) destination=$(PORTSDIR)/stablediffusion \
+%fetch mmake=ports-graphics-stablediffusion-sd-fetch archive=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/stablediffusion \
        location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \
        patches_specs=$(PATCHSPEC)
 
-%fetch mmake=ports-graphics-stablediffusion-ggml-fetch archive=$(GGMLVERSION) destination=$(PORTSDIR)/stablediffusion \
+%fetch mmake=ports-graphics-stablediffusion-ggml-fetch archive=ggml-$(GGMLVERSION) destination=$(PORTSDIR)/stablediffusion \
        location=$(PORTSSOURCEDIR) archive_origins=$(GGMLREPOSITORIES) suffixes="tar.gz" \
        patches_specs=$(GGMLPATCHSPEC)
 
+%fetch mmake=ports-graphics-stablediffusion-vkheaders-fetch archive=Vulkan-Headers-$(VKHEADERSVERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=github://KhronosGroup/Vulkan-Headers/archive/v$(VKHEADERSVERSION) suffixes="tar.gz"
+
+%fetch mmake=ports-graphics-stablediffusion-spirvheaders-fetch archive=SPIRV-Headers-$(SPIRVVERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=github://KhronosGroup/SPIRV-Headers/archive/$(SPIRVVERSION) suffixes="tar.gz"
+
+%fetch mmake=ports-graphics-stablediffusion-webp-fetch archive=libwebp-$(WEBPVERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=github://webmproject/libwebp/archive/$(WEBPVERSION) suffixes="tar.gz" \
+       patches_specs=libwebp-$(WEBPVERSION)-aros.diff:libwebp-$(WEBPVERSION):-p1
+
+%fetch mmake=ports-graphics-stablediffusion-webm-fetch archive=libwebm-$(WEBMVERSION) destination=$(PORTSDIR)/stablediffusion \
+       location=$(PORTSSOURCEDIR) archive_origins=github://webmproject/libwebm/archive/$(WEBMVERSION) suffixes="tar.gz"
+
 %create_patch mmake=ports-graphics-stablediffusion-create-patch \
-       archive=$(VERSION) srcdir=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/stablediffusion suffixes="tar.gz"
+       archive=$(PACKAGE)-$(VERSION) srcdir=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/stablediffusion suffixes="tar.gz"
+
+%create_patch mmake=ports-graphics-stablediffusion-ggml-create-patch \
+       archive=ggml-$(GGMLVERSION) srcdir=ggml-$(GGMLVERSION) destination=$(PORTSDIR)/stablediffusion suffixes="tar.gz"
+
+%create_patch mmake=ports-graphics-stablediffusion-webp-create-patch \
+       archive=libwebp-$(WEBPVERSION) srcdir=libwebp-$(WEBPVERSION) destination=$(PORTSDIR)/stablediffusion suffixes="tar.gz"
 
 %build_with_cmake mmake=ports-graphics-stablediffusion-generic package=generic \
-       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) \
+       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) nix=yes \
        extraoptions="$(SD_GENERIC_OPTIONS)" \
        cmakeinstallcmd="$(MKDIR) $(TARGETDIR) && cd $(SD_GENERIC_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/"
 
 %build_with_cmake mmake=ports-graphics-stablediffusion-avx2 package=avx2 \
-       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) \
+       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) nix=yes \
        extraoptions="$(SD_AVX2_OPTIONS)" \
        cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/AVX2 && cd $(SD_AVX2_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/AVX2/"
+
+ifneq ($(SD_GLSLC),)
+%build_with_cmake mmake=ports-graphics-stablediffusion-vulkan package=vulkan \
+       srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) nix=yes \
+       extraoptions="$(SD_VULKAN_OPTIONS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/Vulkan && cd $(SD_VULKAN_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/Vulkan/"
+
+%build_icons mmake=ports-graphics-stablediffusion-vulkan-drawericon icons=Vulkan dir=$(TARGETDIR)
+else
+# the targets the build macro and the icon macro would have made
+ports-graphics-stablediffusion-vulkan-build_and_install-quick :
+	@$(ECHO) "stablediffusion: no glslc on the build machine, the Vulkan programs are not built"
+
+ports-graphics-stablediffusion-vulkan ports-graphics-stablediffusion-vulkan-cmake ports-graphics-stablediffusion-vulkan-drawericon :
+	@true
+endif
 
 %build_icons mmake=ports-graphics-stablediffusion-drawericon icons=StableDiffusionCpp dir=$(TARGETDIR)/..
 

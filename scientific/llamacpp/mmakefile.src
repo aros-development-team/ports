@@ -1,0 +1,110 @@
+# Copyright 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+PACKAGE      := llama.cpp
+VERSION      := b12973
+REPOSITORIES := github://ggml-org/llama.cpp/archive/$(VERSION)
+PATCHSPEC    := $(PACKAGE)-$(VERSION)-aros.diff:$(PACKAGE)-$(VERSION):-p1
+LLAMASRCDIR  := $(PORTSDIR)/llamacpp/$(PACKAGE)-$(VERSION)
+TARGETDIR    := $(AROS_CONTRIB)/Utilities/Scientific/LlamaCpp
+
+#MM- ports-scientific-x86_64 : ports-scientific-llamacpp
+
+#MM- ports-scientific-llamacpp : ports-scientific-llamacpp-generic ports-scientific-llamacpp-avx2 ports-scientific-llamacpp-drawericon ports-scientific-llamacpp-avx2-drawericon ports-scientific-llamacpp-vulkan ports-scientific-llamacpp-vulkan-drawericon
+
+#MM ports-scientific-llamacpp-generic : includes linklibs contrib-openssl ports-scientific-llamacpp-fetch
+#MM ports-scientific-llamacpp-avx2 : includes linklibs contrib-openssl ports-scientific-llamacpp-fetch
+#MM ports-scientific-llamacpp-vulkan : includes linklibs contrib-openssl workbench-libs-vulkan-linklib ports-scientific-llamacpp-fetch ports-scientific-llamacpp-vkheaders-fetch ports-scientific-llamacpp-spirvheaders-fetch
+
+LLAMA_OPTIONS := \
+    -DCMAKE_VERBOSE_MAKEFILE:BOOL=OFF \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DGGML_NATIVE=OFF \
+    -DGGML_OPENMP=OFF \
+    -DGGML_CCACHE=OFF \
+    -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_EXAMPLES=OFF \
+    -DLLAMA_BUILD_APP=OFF \
+    -DLLAMA_OPENSSL=ON \
+    -DOPENSSL_ROOT_DIR=$(AROS_DEVELOPER) \
+    -DOPENSSL_USE_STATIC_LIBS=ON
+
+# the programs every x86_64 processor runs
+LLAMA_GENERIC_OPTIONS := $(LLAMA_OPTIONS) \
+    -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_BMI2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF
+
+# the same programs for processors with AVX2, FMA, F16C and BMI2
+LLAMA_AVX2_OPTIONS := $(LLAMA_OPTIONS) \
+    -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+
+# the AVX2 programs with ggml's Vulkan backend, for a graphics card with a Vulkan driver.
+# The shaders are compiled while building: that takes glslc on the build machine, and without one
+# these programs are left out. ggml uses the C++ Vulkan headers and the SPIR-V headers, which the
+# AROS SDK does not have in a usable form: both come from their Khronos releases.
+LLAMA_GLSLC       := $(shell which glslc 2>/dev/null)
+VKHEADERSVERSION  := 1.4.354
+VKHEADERSDIR      := $(PORTSDIR)/llamacpp/Vulkan-Headers-$(VKHEADERSVERSION)
+SPIRVVERSION      := vulkan-sdk-1.4.321.0
+SPIRVHEADERSDIR   := $(PORTSDIR)/llamacpp/SPIRV-Headers-$(SPIRVVERSION)
+LLAMA_VULKAN_OPTIONS := $(LLAMA_AVX2_OPTIONS) \
+    -DGGML_VULKAN=ON \
+    -DVulkan_GLSLC_EXECUTABLE=$(LLAMA_GLSLC) \
+    -DVulkan_INCLUDE_DIR=$(VKHEADERSDIR)/include \
+    -DVulkan_LIBRARY=$(AROS_LIB)/libvulkan.a \
+    -DGGML_VULKAN_SPIRV_INCLUDE_DIR=$(SPIRVHEADERSDIR)/include
+
+%fetch mmake=ports-scientific-llamacpp-vkheaders-fetch archive=Vulkan-Headers-$(VKHEADERSVERSION) destination=$(PORTSDIR)/llamacpp \
+       location=$(PORTSSOURCEDIR) archive_origins=github://KhronosGroup/Vulkan-Headers/archive/v$(VKHEADERSVERSION) suffixes="tar.gz"
+
+%fetch mmake=ports-scientific-llamacpp-spirvheaders-fetch archive=SPIRV-Headers-$(SPIRVVERSION) destination=$(PORTSDIR)/llamacpp \
+       location=$(PORTSSOURCEDIR) archive_origins=github://KhronosGroup/SPIRV-Headers/archive/$(SPIRVVERSION) suffixes="tar.gz"
+
+%fetch mmake=ports-scientific-llamacpp-fetch archive=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/llamacpp \
+       location=$(PORTSSOURCEDIR) archive_origins=$(REPOSITORIES) suffixes="tar.gz" \
+       patches_specs=$(PATCHSPEC)
+
+%create_patch mmake=ports-scientific-llamacpp-create-patch \
+       archive=$(PACKAGE)-$(VERSION) srcdir=$(PACKAGE)-$(VERSION) destination=$(PORTSDIR)/llamacpp suffixes="tar.gz"
+
+LLAMA_TARGETS := --target llama-completion --target llama-bench --target llama-server
+LLAMA_PROGRAMS := LlamaCpp LlamaServer llama-bench
+
+LLAMA_GENERIC_GEN := $(GENDIR)/$(CURDIR)/generic
+LLAMA_AVX2_GEN    := $(GENDIR)/$(CURDIR)/avx2
+LLAMA_VULKAN_GEN  := $(GENDIR)/$(CURDIR)/vulkan
+
+%build_with_cmake mmake=ports-scientific-llamacpp-generic package=generic \
+       srcdir=$(LLAMASRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(LLAMA_GENERIC_OPTIONS)" \
+       cmakebuildcmd="$(CMAKE) --build $(LLAMA_GENERIC_GEN) $(LLAMA_TARGETS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR) && cd $(LLAMA_GENERIC_GEN)/bin && $(CP) $(LLAMA_PROGRAMS) $(TARGETDIR)/"
+
+%build_with_cmake mmake=ports-scientific-llamacpp-avx2 package=avx2 \
+       srcdir=$(LLAMASRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(LLAMA_AVX2_OPTIONS)" \
+       cmakebuildcmd="$(CMAKE) --build $(LLAMA_AVX2_GEN) $(LLAMA_TARGETS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/AVX2 && cd $(LLAMA_AVX2_GEN)/bin && $(CP) $(LLAMA_PROGRAMS) $(TARGETDIR)/AVX2/"
+
+ifneq ($(LLAMA_GLSLC),)
+%build_with_cmake mmake=ports-scientific-llamacpp-vulkan package=vulkan \
+       srcdir=$(LLAMASRCDIR) prefix=$(TARGETDIR) \
+       extraoptions="$(LLAMA_VULKAN_OPTIONS)" \
+       cmakebuildcmd="$(CMAKE) --build $(LLAMA_VULKAN_GEN) $(LLAMA_TARGETS)" \
+       cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/Vulkan && cd $(LLAMA_VULKAN_GEN)/bin && $(CP) $(LLAMA_PROGRAMS) $(TARGETDIR)/Vulkan/"
+
+%build_icons mmake=ports-scientific-llamacpp-vulkan-drawericon icons=Vulkan dir=$(TARGETDIR)
+else
+# the targets the build macro and the icon macro would have made
+ports-scientific-llamacpp-vulkan-build_and_install-quick :
+	@$(ECHO) "llamacpp: no glslc on the build machine, the Vulkan programs are not built"
+
+ports-scientific-llamacpp-vulkan ports-scientific-llamacpp-vulkan-cmake ports-scientific-llamacpp-vulkan-drawericon :
+	@true
+endif
+
+%build_icons mmake=ports-scientific-llamacpp-drawericon icons=LlamaCpp dir=$(TARGETDIR)/..
+
+%build_icons mmake=ports-scientific-llamacpp-avx2-drawericon icons=AVX2 dir=$(TARGETDIR)
+
+%common

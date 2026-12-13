@@ -5,3 +5,14 @@ The source archive carries the licences of the code it bundles (ggml, cpp-httpli
 stb, and others) in its LICENSE file and licenses/ directory.
 
 Origin: https://github.com/ggml-org/llama.cpp
+
+The Vulkan variant is compiled with the Khronos Vulkan-Headers (Apache-2.0 OR MIT) and SPIRV-Headers
+(MIT-style Khronos licence), fetched from https://github.com/KhronosGroup; each archive carries its licence.
+
+The programs are linked with OpenSSL from AROS contrib (Apache License 2.0).
+
+The patch adds files written for this port (the worker processes, the commodity runner):
+Copyright (C) 2026, The AROS Development Team, AROS Public License 1.1.
+
+LlamaServer embeds upstream's chat web page, which upstream's build downloads prebuilt from
+https://huggingface.co/buckets/ggml-org/llama-ui (part of llama.cpp, MIT License).

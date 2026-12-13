@@ -1,0 +1,20 @@
+# Copyright 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+#MM- ports-scientific-llamacpp : ports-scientific-llamacpp-icons ports-scientific-llamacpp-icons-avx2 ports-scientific-llamacpp-icons-vulkan
+
+ICONS     := LlamaCpp LlamaServer llama-bench
+TARGETDIR := $(AROS_CONTRIB)/Utilities/Scientific/LlamaCpp
+
+%build_icons mmake=ports-scientific-llamacpp-icons icons=$(ICONS) dir=$(TARGETDIR)
+
+%build_icons mmake=ports-scientific-llamacpp-icons-avx2 icons=$(ICONS) dir=$(TARGETDIR)/AVX2
+
+# as the programs: only with glslc on the build machine
+ifneq ($(shell which glslc 2>/dev/null),)
+%build_icons mmake=ports-scientific-llamacpp-icons-vulkan icons=$(ICONS) dir=$(TARGETDIR)/Vulkan
+else
+ports-scientific-llamacpp-icons-vulkan :
+	@true
+endif

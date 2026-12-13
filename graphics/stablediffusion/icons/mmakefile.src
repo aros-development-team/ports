@@ -1,0 +1,20 @@
+# Copyright 2026, The AROS Development Team. All rights reserved.
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+#MM- ports-graphics-stablediffusion : ports-graphics-stablediffusion-icons ports-graphics-stablediffusion-icons-avx2 ports-graphics-stablediffusion-icons-vulkan
+
+ICONS     := StableDiffusionCpp SDServer
+TARGETDIR := $(AROS_CONTRIB)/MultiMedia/Gfx/StableDiffusionCpp
+
+%build_icons mmake=ports-graphics-stablediffusion-icons icons=$(ICONS) dir=$(TARGETDIR)
+
+%build_icons mmake=ports-graphics-stablediffusion-icons-avx2 icons=$(ICONS) dir=$(TARGETDIR)/AVX2
+
+# as the programs: only with glslc on the build machine
+ifneq ($(shell which glslc 2>/dev/null),)
+%build_icons mmake=ports-graphics-stablediffusion-icons-vulkan icons=$(ICONS) dir=$(TARGETDIR)/Vulkan
+else
+ports-graphics-stablediffusion-icons-vulkan :
+	@true
+endif

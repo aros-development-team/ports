@@ -1,4 +1,5 @@
 # $Id$
 
 #MM- ports : ports-graphics
+#MM- ports-graphics : ports-graphics-$(AROS_TARGET_CPU)
 

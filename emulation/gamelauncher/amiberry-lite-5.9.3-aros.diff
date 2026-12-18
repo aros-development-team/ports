@@ -3351,7 +3351,42 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_filesys.cpp amiberry-lite-5.9.3
          iconv_t handle_;
          std::once_flag init_flag_;
          bool valid_ = false;
-@@ -1285,6 +1321,23 @@
+@@ -584,24 +620,31 @@
+ 	return S_ISLNK(st.st_mode);
+ }
+ 
++// These only ask: any error answers false. Without an error_code every error
++// but "not found" throws, and nothing up the call chain catches it. AROS
++// posixc reports EINVAL, not ENOTDIR, for a path that runs through a file, as
++// /C/share/amiberry-lite/... does through the C:Share command.
+ bool my_existsfile2(const char* name)
+ {
+ 	if (!name) return false;
+-	return fs::exists(name) && fs::is_regular_file(name);
++	std::error_code ec;
++	return fs::is_regular_file(name, ec);
+ }
+ 
+ bool my_existsfile(const char* name)
+ {
+ 	if (!name) return false;
+ 	const auto output = iso_8859_1_to_utf8(string(name));
+-	return fs::exists(output) && fs::is_regular_file(output);
++	std::error_code ec;
++	return fs::is_regular_file(output, ec);
+ }
+ 
+ bool my_existsdir(const char* name)
+ {
+ 	if (!name) return false;
+ 	const auto output = iso_8859_1_to_utf8(string(name));
+-	return fs::exists(output) && fs::is_directory(output);
++	std::error_code ec;
++	return fs::is_directory(output, ec);
+ }
+ 
+ uae_s64 my_fsize(struct my_openfile_s* mos)
+@@ -1285,6 +1328,23 @@
  		return nullptr;
  	}
  
@@ -3375,7 +3410,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_filesys.cpp amiberry-lite-5.9.3
  	try {
  		// Convert path to UTF-8 using string_view for efficiency
  		const auto utf8_path = iso_8859_1_to_utf8(std::string_view(name));
-@@ -1338,6 +1391,7 @@
+@@ -1338,6 +1398,7 @@
  			name, e.what());
  		return nullptr;
  	}

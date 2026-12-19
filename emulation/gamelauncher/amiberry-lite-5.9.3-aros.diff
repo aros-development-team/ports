@@ -3397,7 +3397,17 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  #include "custom.h"
  #include "events.h"
  #include "xwin.h"
-@@ -74,10 +78,24 @@
+@@ -45,7 +49,9 @@
+ #include "savestate.h"
+ 
+ #include <png.h>
++#ifndef __AROS__
+ #include <SDL_image.h>
++#endif
+ #ifdef USE_OPENGL
+ #include <GL/glew.h>
+ #include <SDL_opengl.h>
+@@ -74,10 +80,24 @@
  #ifdef USE_OPENGL
  SDL_GLContext gl_context;
  crtemu_t* crtemu_tv = nullptr;
@@ -3422,7 +3432,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  static int get_crtemu_type(const char* shader)
  {
  	if (!shader) return CRTEMU_TYPE_TV;
-@@ -203,8 +221,13 @@
+@@ -203,8 +223,13 @@
  
  #ifdef USE_OPENGL
  	const GLfloat filter = (strcmp(scale_quality, "linear") == 0) ? GL_LINEAR : GL_NEAREST;
@@ -3438,7 +3448,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	// NOTE: OpenGL integer scaling would need to be handled in the shader or viewport calculations.
  	glBindTexture(GL_TEXTURE_2D, 0);
  #else
-@@ -305,18 +328,30 @@
+@@ -305,18 +330,30 @@
  		mode |= SDL_WINDOW_OPENGL;
  #endif
  
@@ -3471,7 +3481,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  				SDL_WINDOWPOS_CENTERED,
  				SDL_WINDOWPOS_CENTERED,
  				600,
-@@ -325,12 +360,14 @@
+@@ -325,12 +362,14 @@
  		}
  		check_error_sdl(mon->amiga_window == nullptr, "Unable to create window:");
  
@@ -3486,7 +3496,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	}
  
  #ifdef USE_OPENGL
-@@ -339,15 +376,25 @@
+@@ -339,15 +378,25 @@
  
  	glewInit();
  
@@ -3516,7 +3526,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  		mon->amiga_renderer = SDL_CreateRenderer(mon->amiga_window, -1, flags);
  		check_error_sdl(mon->amiga_renderer == nullptr, "Unable to create a renderer:");
  	}
-@@ -366,9 +413,57 @@
+@@ -366,9 +415,57 @@
  	if (w == 0 || h == 0)
  		return false;
  #ifdef USE_OPENGL
@@ -3574,7 +3584,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	if (crtemu_tv == nullptr) {
  		const int crt_type = get_crtemu_type(amiberry_options.shader);
  		crtemu_tv = crtemu_create(static_cast<crtemu_type_t>(crt_type), nullptr);
-@@ -495,13 +590,25 @@
+@@ -495,13 +592,25 @@
  extern float vblank_hz;
  extern frame_time_t vsynctimebase;
  
@@ -3606,7 +3616,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	static Uint64 freq = 0;
  	if (freq == 0) freq = SDL_GetPerformanceFrequency();
  
-@@ -581,6 +688,13 @@
+@@ -581,6 +690,13 @@
  	wait_vblank_timestamp = read_processor_time();
  }
  
@@ -3620,7 +3630,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  void flush_screen(struct vidbuffer* vb, int y_start, int y_end)
  {
  	AmigaMonitor* mon = &AMonitors[vb->monitor_id];
-@@ -1243,6 +1357,9 @@
+@@ -1243,6 +1359,9 @@
  
  bool render_screen(const int monid, const int mode, const bool immediate)
  {
@@ -3630,7 +3640,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	struct AmigaMonitor* mon = &AMonitors[monid];
  	const struct amigadisplay* ad = &adisplays[monid];
  	int cnt;
-@@ -1292,6 +1409,280 @@
+@@ -1292,6 +1411,280 @@
  	return hz;
  }
  
@@ -3911,7 +3921,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  void show_screen(const int monid, int mode)
  {
  	AmigaMonitor* mon = &AMonitors[monid];
-@@ -1318,43 +1709,66 @@
+@@ -1318,43 +1711,66 @@
  		//gfx_unlock();
  		return;
  	}
@@ -4001,7 +4011,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  #else
  	SDL2_showframe(monid);
  #endif
-@@ -1368,6 +1782,9 @@
+@@ -1368,6 +1784,9 @@
  
  	if (!mon->amiga_window || !amiga_surface)
  		return ret;
@@ -4011,7 +4021,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  
  	//
  	// Benchmarks have shown that Locking and Unlocking the Texture is slower than just calling UpdateTexture
-@@ -2784,6 +3201,9 @@
+@@ -2784,6 +3203,9 @@
  
  void close_windows(struct AmigaMonitor* mon)
  {
@@ -4021,7 +4031,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	reset_sound();
  	graphics_subshutdown();
  
-@@ -2952,8 +3372,21 @@
+@@ -2952,8 +3374,21 @@
  
  		if (currprefs.ntscmode)
  			scaled_height = scaled_height * 6 / 5;
@@ -4044,7 +4054,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  		{
  			if (mon->amigawin_rect.w > 800 && mon->amigawin_rect.h != 600)
  			{
-@@ -3231,6 +3664,23 @@
+@@ -3231,6 +3666,23 @@
  	updatewinfsmode(monid, &changed_prefs);
  }
  
@@ -4068,7 +4078,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  void destroy_crtemu()
  {
  #ifdef USE_OPENGL
-@@ -3246,6 +3696,10 @@
+@@ -3246,6 +3698,10 @@
  {
  	reset_sound();
  
@@ -4079,7 +4089,7 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry_gfx.cpp amiberry-lite-5.9.3.aro
  	SDL_FreeSurface(amiga_surface);
  	amiga_surface = nullptr;
  
-@@ -3257,6 +3711,7 @@
+@@ -3257,6 +3713,7 @@
  
  #ifdef USE_OPENGL
  	destroy_crtemu();

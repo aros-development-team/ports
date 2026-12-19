@@ -22,6 +22,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM     development-SDL2_ttf \
 #MM     development-flac \
 #MM     contrib-libiconv \
+#MM     workbench-hidds-controller-includes \
 #MM     ports-emulation-gamelauncher-fetch
 
 # One program, C:WHDLoad: the launcher (aros/whdload.c) with amiberry and the

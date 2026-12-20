@@ -11,8 +11,8 @@ TARGETDIR := $(AROS_CONTRIB)/Utilities/Scientific/LlamaCpp
 
 %build_icons mmake=ports-scientific-llamacpp-icons-avx2 icons=$(ICONS) dir=$(TARGETDIR)/AVX2
 
-# as the programs: only with glslc on the build machine
-ifneq ($(shell which glslc 2>/dev/null),)
+# as the programs: only when configure found glslc
+ifneq ($(GLSLC),)
 %build_icons mmake=ports-scientific-llamacpp-icons-vulkan icons=$(ICONS) dir=$(TARGETDIR)/Vulkan
 else
 ports-scientific-llamacpp-icons-vulkan :

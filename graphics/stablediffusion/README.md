@@ -22,7 +22,7 @@ The programs need a larger stack than the Shell's default, for example `Stack 80
 
 Both programs run in the C library's POSIX path mode, as upstream's file handling is built on `std::filesystem`: `/RAM/sd/model.safetensors` is `RAM:sd/model.safetensors`. A file given the AROS way still opens; where a path is checked or completed (the server's model directory, downloads) the POSIX form is needed. A model larger than 2 GB in `RAM:` needs a ram-handler that answers the 64-bit seek packets.
 
-Pictures are written as PNG, JPEG or WebP, by the extension of the output name; upstream's animation formats (animated WebP, WebM, AVI) are built in. libwebp's worker threads are AROS processes.
+Pictures are written as PNG, JPEG or WebP, by the extension of the output name; upstream's animation formats (animated WebP, WebM, AVI) are built in. libwebp's worker threads use AROS's pthread library.
 
 Model download (`--autodl on` with a script that names its model sources) works over HTTPS, one connection at a time. OpenSSL finds the certificates of the authorities through the `SSL_CERT_FILE` variable, which names a PEM bundle; without one a download fails at the certificate check.
 

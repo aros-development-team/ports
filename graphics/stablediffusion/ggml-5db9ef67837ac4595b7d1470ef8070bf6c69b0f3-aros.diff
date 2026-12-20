@@ -94,10 +94,10 @@ index 8327c52..63453e8 100644
  
 diff --git a/src/ggml-cpu/aros-workers.c b/src/ggml-cpu/aros-workers.c
 new file mode 100644
-index 0000000..f363dce
+index 0000000..e0a28bf
 --- /dev/null
 +++ b/src/ggml-cpu/aros-workers.c
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,198 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +*/
@@ -187,12 +187,21 @@ index 0000000..f363dce
 +    ReplyMsg(&w->ctl);
 +}
 +
++void *aros_worker_reply_new(void)
++{
++    return CreateMsgPort();
++}
++
++void aros_worker_reply_free(void *reply)
++{
++    DeleteMsgPort(reply);
++}
++
 +struct aros_worker *aros_worker_start(const char *name, unsigned long stack,
 +                                      const unsigned char *cpus, int ncpus,
-+                                      void (*run)(void *), void *arg)
++                                      void (*run)(void *), void *arg, void *reply)
 +{
 +    struct aros_worker *w;
-+    struct MsgPort *reply;
 +    struct Process *proc;
 +#if defined(__AROSEXEC_SMP__)
 +    APTR affinity = cpu_mask(cpus, ncpus);
@@ -205,8 +214,7 @@ index 0000000..f363dce
 +#endif
 +
 +    w = AllocMem(sizeof(*w), MEMF_PUBLIC | MEMF_CLEAR);
-+    reply = CreateMsgPort();
-+    if (w == NULL || reply == NULL)
++    if (w == NULL)
 +        goto fail;
 +    w->wake.mn_Length = sizeof(struct Message);
 +    w->ctl.mn_Length = sizeof(struct Message);
@@ -237,9 +245,8 @@ index 0000000..f363dce
 +    if (proc == NULL)
 +        goto fail;
 +
-+    WaitPort(reply);
-+    GetMsg(reply);
-+    DeleteMsgPort(reply);
++    while (GetMsg(reply) != &w->ctl)
++        WaitPort(reply);
 +    if (w->port == NULL) {
 +        FreeMem(w, sizeof(*w));
 +        return NULL;
@@ -250,8 +257,6 @@ index 0000000..f363dce
 +#if defined(__AROSEXEC_SMP__)
 +    free_cpu_mask(affinity);
 +#endif
-+    if (reply != NULL)
-+        DeleteMsgPort(reply);
 +    if (w != NULL)
 +        FreeMem(w, sizeof(*w));
 +    return NULL;
@@ -265,15 +270,11 @@ index 0000000..f363dce
 +
 +void aros_worker_stop(struct aros_worker *w)
 +{
-+    struct MsgPort *reply = CreateMsgPort();
++    struct MsgPort *reply = w->ctl.mn_ReplyPort;
 +
-+    if (reply == NULL)
-+        return; /* the worker stays; nothing of it is freed */
-+    w->ctl.mn_ReplyPort = reply;
 +    PutMsg(w->port, &w->ctl);
-+    WaitPort(reply);
-+    GetMsg(reply);
-+    DeleteMsgPort(reply);
++    while (GetMsg(reply) != &w->ctl)
++        WaitPort(reply);
 +    FreeMem(w, sizeof(*w));
 +}
 +
@@ -297,10 +298,10 @@ index 0000000..f363dce
 +}
 diff --git a/src/ggml-cpu/aros-workers.h b/src/ggml-cpu/aros-workers.h
 new file mode 100644
-index 0000000..973f346
+index 0000000..58a5ed4
 --- /dev/null
 +++ b/src/ggml-cpu/aros-workers.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,42 @@
 +/*
 +    Copyright (C) 2026, The AROS Development Team. All rights reserved.
 +*/
@@ -315,17 +316,24 @@ index 0000000..973f346
 +
 +struct aros_worker;
 +
++/* A port of the calling task's for the replies of the workers it starts; NULL: no memory or signal. Freed when
++   every worker that uses it has been stopped. */
++void *aros_worker_reply_new(void);
++void aros_worker_reply_free(void *reply);
++
 +/* Starts a process that calls run(arg) once for every wake, and returns when it is ready to be woken.
 +   cpus[i] != 0 for i < ncpus names the processors it may run on; NULL or no processor of the system named:
-+   any. Ignored on a system without SMP. NULL: the process could not be started. */
++   any. Ignored on a system without SMP. reply: from aros_worker_reply_new() by the same task.
++   NULL: the process could not be started. */
 +struct aros_worker *aros_worker_start(const char *name, unsigned long stack,
 +                                      const unsigned char *cpus, int ncpus,
-+                                      void (*run)(void *), void *arg);
++                                      void (*run)(void *), void *arg, void *reply);
 +
 +/* run(arg) is called once more. Wakes that arrive before the worker has taken the previous one are one wake. */
 +void aros_worker_wake(struct aros_worker *w);
 +
-+/* Returns when the worker has finished the call it is in and has ended. w is gone. */
++/* Returns when the worker has finished the call it is in and has ended. w is gone. Allocates nothing, so it
++   cannot fail; called by the task that owns the worker's reply port. */
 +void aros_worker_stop(struct aros_worker *w);
 +
 +/* The processors the calling task may run on, as for aros_worker_start. 0: failed. */
@@ -337,7 +345,7 @@ index 0000000..973f346
 +
 +#endif
 diff --git a/src/ggml-cpu/ggml-cpu.c b/src/ggml-cpu/ggml-cpu.c
-index debe312..9164bb1 100644
+index debe312..745dbde 100644
 --- a/src/ggml-cpu/ggml-cpu.c
 +++ b/src/ggml-cpu/ggml-cpu.c
 @@ -101,6 +101,12 @@ struct ggml_riscv_arch_features_type {
@@ -411,12 +419,17 @@ index debe312..9164bb1 100644
  typedef pthread_cond_t     ggml_cond_t;
  typedef pthread_mutex_t    ggml_mutex_t;
  
-@@ -602,13 +636,26 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+@@ -511,6 +545,9 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
  
-         // exit barrier (full seq-cst fence)
-         atomic_fetch_add_explicit(&tp->n_barrier_passed, 1, memory_order_seq_cst);
-+
-         return;
+     enum ggml_status ec;
++#if defined(__AROS__)
++    void *       aros_reply;  // the workers reply here: their start and their end
++#endif
+ };
+ 
+ // Per-thread state
+@@ -606,9 +643,21 @@ void ggml_barrier(struct ggml_threadpool * tp) {
      }
  
      // wait for other threads
@@ -438,7 +451,7 @@ index debe312..9164bb1 100644
  
      // exit barrier (full seq-cst fence)
      // TSAN doesn't support standalone fence yet, we use a dummy read-modify-write instead
-@@ -2708,6 +2755,18 @@ static bool ggml_thread_apply_priority(int32_t prio) {
+@@ -2708,6 +2757,18 @@ static bool ggml_thread_apply_priority(int32_t prio) {
      return true;
  }
  
@@ -457,7 +470,7 @@ index debe312..9164bb1 100644
  #else // unsupported platforms
  
  static bool ggml_thread_apply_affinity(const bool * mask) {
-@@ -2764,6 +2823,13 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+@@ -2764,6 +2825,16 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
      threadpool->stop = true;
      threadpool->pause = false;
  
@@ -467,11 +480,14 @@ index debe312..9164bb1 100644
 +    for (int j = 1; j < n_threads; j++) {
 +        aros_worker_stop(workers[j].thrd);
 +    }
++    if (threadpool->aros_reply != NULL) {
++        aros_worker_reply_free(threadpool->aros_reply);
++    }
 +#else
      ggml_cond_broadcast(&threadpool->cond);
      ggml_mutex_unlock(&threadpool->mutex);
  
-@@ -2772,6 +2838,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+@@ -2772,6 +2843,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
          GGML_ASSERT(rc == GGML_EXIT_SUCCESS || rc == GGML_EXIT_ABORTED);
          UNUSED(rc);
      }
@@ -479,21 +495,7 @@ index debe312..9164bb1 100644
  
      ggml_mutex_destroy(&threadpool->mutex);
      ggml_cond_destroy(&threadpool->cond);
-@@ -3241,11 +3308,13 @@ static inline bool ggml_graph_compute_check_for_work(struct ggml_compute_state *
-     }
- 
-     ggml_mutex_lock_shared(&threadpool->mutex);
-+
-     while (!ggml_graph_compute_thread_ready(state)) {
-         // No new work. Wait for the signal.
-         GGML_PRINT_DEBUG("thread #%d waiting for work (sleeping)\n", state->ith);
-         ggml_cond_wait(&threadpool->cond, &threadpool->mutex);
-     }
-+
-     ggml_mutex_unlock_shared(&threadpool->mutex);
- 
-     return state->pending;
-@@ -3256,6 +3325,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+@@ -3256,6 +3328,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
      struct ggml_threadpool * threadpool = state->threadpool;
  
      ggml_thread_apply_priority(threadpool->prio);
@@ -511,7 +513,7 @@ index debe312..9164bb1 100644
      if (ggml_thread_cpumask_is_valid(state->cpumask)) {
          ggml_thread_apply_affinity(state->cpumask);
      }
-@@ -3284,10 +3364,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+@@ -3284,10 +3367,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
              ggml_graph_compute_thread(state);
          }
      }
@@ -529,7 +531,7 @@ index debe312..9164bb1 100644
  // Start processing new graph
  static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int n_threads)
  {
-@@ -3305,6 +3392,14 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+@@ -3305,6 +3395,14 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
      // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
      atomic_store_explicit(&threadpool->n_graph, n_graph, memory_order_seq_cst);
  
@@ -544,7 +546,7 @@ index debe312..9164bb1 100644
      if (threadpool->pause) {
         // Update main thread prio and affinity to match the threadpool settings
         ggml_thread_apply_priority(threadpool->prio);
-@@ -3319,6 +3414,7 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+@@ -3319,6 +3417,7 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
      }
  
      ggml_mutex_unlock(&threadpool->mutex);
@@ -552,23 +554,23 @@ index debe312..9164bb1 100644
  }
  
  #endif // GGML_USE_OPENMP
-@@ -3327,7 +3423,6 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
-     struct ggml_threadpool_params * tpp,
-                struct ggml_cgraph * cgraph,
-                 struct ggml_cplan * cplan) {
--
-     struct ggml_threadpool * threadpool =
-         ggml_aligned_malloc(sizeof(struct ggml_threadpool));
-     {
-@@ -3378,8 +3473,20 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+@@ -3375,11 +3474,28 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+ 
+     int32_t cpumask_iter = 0;
+ 
++#if defined(__AROS__)
++    threadpool->aros_reply = aros_worker_reply_new();
++#endif
++
      for (int j = 1; j < tpp->n_threads; j++) {
          ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
  
 +#if defined(__AROS__)
 +        // the process gets its CPUs when it is started; ith must be below the thread count of a graph,
 +        // so the pool ends before the first worker that did not start
-+        workers[j].thrd = aros_worker_start("ggml-worker", 512 * 1024,
-+            (const unsigned char *) workers[j].cpumask, GGML_MAX_N_THREADS, ggml_aros_worker_run, &workers[j]);
++        workers[j].thrd = threadpool->aros_reply == NULL ? NULL : aros_worker_start("ggml-worker", 512 * 1024,
++            (const unsigned char *) workers[j].cpumask, GGML_MAX_N_THREADS, ggml_aros_worker_run, &workers[j],
++            threadpool->aros_reply);
 +        if (workers[j].thrd == NULL) {
 +            GGML_LOG_ERROR("%s: %d of %d threads started\n", __func__, j, tpp->n_threads);
 +            threadpool->n_threads = j;

@@ -11,8 +11,8 @@ TARGETDIR := $(AROS_CONTRIB)/MultiMedia/Gfx/StableDiffusionCpp
 
 %build_icons mmake=ports-graphics-stablediffusion-icons-avx2 icons=$(ICONS) dir=$(TARGETDIR)/AVX2
 
-# as the programs: only with glslc on the build machine
-ifneq ($(shell which glslc 2>/dev/null),)
+# as the programs: only when configure found glslc
+ifneq ($(GLSLC),)
 %build_icons mmake=ports-graphics-stablediffusion-icons-vulkan icons=$(ICONS) dir=$(TARGETDIR)/Vulkan
 else
 ports-graphics-stablediffusion-icons-vulkan :

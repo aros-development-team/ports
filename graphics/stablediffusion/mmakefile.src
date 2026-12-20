@@ -55,17 +55,16 @@ SD_AVX2_OPTIONS := $(SD_OPTIONS) \
     -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_BMI2=ON -DGGML_FMA=ON -DGGML_F16C=ON
 
 # the AVX2 programs with the Vulkan backend, for a graphics card with a Vulkan driver.
-# The shaders are compiled while building: that takes glslc on the build machine, and without one
+# The shaders are compiled while building with the glslc that configure found (GLSLC); without one
 # these programs are left out. ggml uses the C++ Vulkan headers and the SPIR-V headers, which the
 # AROS SDK does not have in a usable form: both come from their Khronos releases.
-SD_GLSLC         := $(shell which glslc 2>/dev/null)
 VKHEADERSVERSION := 1.4.354
 VKHEADERSDIR     := $(PORTSDIR)/stablediffusion/Vulkan-Headers-$(VKHEADERSVERSION)
 SPIRVVERSION     := vulkan-sdk-1.4.321.0
 SPIRVHEADERSDIR  := $(PORTSDIR)/stablediffusion/SPIRV-Headers-$(SPIRVVERSION)
 SD_VULKAN_OPTIONS := $(SD_AVX2_OPTIONS) \
     -DSD_VULKAN=ON \
-    -DVulkan_GLSLC_EXECUTABLE=$(SD_GLSLC) \
+    -DVulkan_GLSLC_EXECUTABLE=$(GLSLC) \
     -DVulkan_INCLUDE_DIR=$(VKHEADERSDIR)/include \
     -DVulkan_LIBRARY=$(AROS_LIB)/libvulkan.a \
     -DGGML_VULKAN_SPIRV_INCLUDE_DIR=$(SPIRVHEADERSDIR)/include
@@ -115,7 +114,7 @@ SD_VULKAN_GEN  := $(GENDIR)/$(CURDIR)/vulkan
        extraoptions="$(SD_AVX2_OPTIONS)" \
        cmakeinstallcmd="$(MKDIR) $(TARGETDIR)/AVX2 && cd $(SD_AVX2_GEN)/bin && $(CP) $(SD_PROGRAMS) $(TARGETDIR)/AVX2/"
 
-ifneq ($(SD_GLSLC),)
+ifneq ($(GLSLC),)
 %build_with_cmake mmake=ports-graphics-stablediffusion-vulkan package=vulkan \
        srcdir=$(SDSRCDIR) prefix=$(TARGETDIR) nix=yes \
        extraoptions="$(SD_VULKAN_OPTIONS)" \
@@ -125,7 +124,7 @@ ifneq ($(SD_GLSLC),)
 else
 # the targets the build macro and the icon macro would have made
 ports-graphics-stablediffusion-vulkan-build_and_install-quick :
-	@$(ECHO) "stablediffusion: no glslc on the build machine, the Vulkan programs are not built"
+	@$(ECHO) "stablediffusion: configure found no glslc, the Vulkan programs are not built"
 
 ports-graphics-stablediffusion-vulkan ports-graphics-stablediffusion-vulkan-cmake ports-graphics-stablediffusion-vulkan-drawericon :
 	@true

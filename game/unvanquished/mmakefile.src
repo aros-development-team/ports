@@ -98,7 +98,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM  ports-game-unvanquished-checkgot : ports-game-unvanquished-bin
 #MM  ports-game-unvanquished-data : ports-game-unvanquished-fetch-data
 
-TARGETDIR       := $(AROS_CONTRIB)/Games/Fps/Unvanquished
+TARGETDIR       := $(AROS_CONTRIB)/Games/FPS/Unvanquished
 
 UNV_VERSION     := 0.56.2
 UNV_PORTSDIR    := $(PORTSDIR)/unvanquished

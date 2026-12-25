@@ -1,0 +1,3 @@
+TYPE = TOOL
+TOOLTYPE = "(ARGS=-m /Work/models/model.safetensors --listen-ip 127.0.0.1 --listen-port 1234)"
+TOOLTYPE = "DONOTWAIT"

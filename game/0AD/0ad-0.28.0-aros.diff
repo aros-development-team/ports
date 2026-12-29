@@ -1271,3 +1271,135 @@ index 6dc9a11..637228d 100644
    return ctx;
 +#endif // __AROS__
  }
+diff --git a/source/lib/sysdep/os/aros/acxa.cpp b/source/lib/sysdep/os/aros/acxa.cpp
+new file mode 100644
+--- /dev/null
++++ b/source/lib/sysdep/os/aros/acxa.cpp
+@@ -0,0 +1,79 @@
++/* Copyright (C) 2026 Wildfire Games.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining
++ * a copy of this software and associated documentation files (the
++ * "Software"), to deal in the Software without restriction, including
++ * without limitation the rights to use, copy, modify, merge, publish,
++ * distribute, sublicense, and/or sell copies of the Software, and to
++ * permit persons to whom the Software is furnished to do so, subject to
++ * the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included
++ * in all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
++ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++ * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
++ * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
++ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++ */
++
++// The libc++abi of the LLVM toolchain is built without __cxa_thread_atexit():
++// run the destructors of thread_local objects from a pthread key instead.
++// (libsupc++ of the GNU toolchain has the function.)
++
++#include "precompiled.h"
++
++#include <cstddef>
++
++#if defined(_LIBCPP_VERSION)
++
++#include <cstdlib>
++#include <pthread.h>
++
++namespace
++{
++struct ThreadDtor
++{
++	void (*func)(void*);
++	void* obj;
++	ThreadDtor* next;
++};
++
++pthread_key_t dtorKey;
++pthread_once_t dtorOnce = PTHREAD_ONCE_INIT;
++
++void RunThreadDtors(void* list)
++{
++	// newest first
++	for(ThreadDtor* d = static_cast<ThreadDtor*>(list); d;)
++	{
++		ThreadDtor* next = d->next;
++		d->func(d->obj);
++		free(d);
++		d = next;
++	}
++}
++
++void InitDtorKey()
++{
++	pthread_key_create(&dtorKey, RunThreadDtors);
++}
++}
++
++extern "C" int __cxa_thread_atexit(void (*func)(void*), void* obj, void* /*dso*/)
++{
++	pthread_once(&dtorOnce, InitDtorKey);
++	ThreadDtor* d = static_cast<ThreadDtor*>(malloc(sizeof(ThreadDtor)));
++	if(!d)
++		return -1;
++	d->func = func;
++	d->obj = obj;
++	d->next = static_cast<ThreadDtor*>(pthread_getspecific(dtorKey));
++	pthread_setspecific(dtorKey, d);
++	return 0;
++}
++
++#endif	// #if defined(_LIBCPP_VERSION)
+diff --git a/source/ps/Profiler2.h b/source/ps/Profiler2.h
+--- a/source/ps/Profiler2.h
++++ b/source/ps/Profiler2.h
+@@ -394,7 +394,13 @@
+ 
+ 	std::mutex m_Mutex;
+ 
++#ifdef __AROS__
++	// The AROS loader has no GOT (hidden), and constinit saves the call of a
++	// weak initialization function that does not exist.
++	__attribute__((visibility("hidden"))) static constinit thread_local ThreadStorage* m_CurrentStorage;
++#else
+ 	static thread_local ThreadStorage* m_CurrentStorage;
++#endif
+ 	std::vector<std::unique_ptr<ThreadStorage>> m_Threads; // thread-safe; protected by m_Mutex
+ };
+ 
+diff --git a/source/scriptinterface/ScriptContext.h b/source/scriptinterface/ScriptContext.h
+--- a/source/scriptinterface/ScriptContext.h
++++ b/source/scriptinterface/ScriptContext.h
+@@ -119,6 +119,11 @@
+ 
+ // Using a global object for the context is a workaround until Simulation, AI, etc,
+ // use their own threads and also their own contexts.
++#ifdef __AROS__
++// (hidden: the AROS loader has no GOT)
++extern __attribute__((visibility("hidden"))) thread_local std::shared_ptr<ScriptContext> g_ScriptContext;
++#else
+ extern thread_local std::shared_ptr<ScriptContext> g_ScriptContext;
++#endif
+ 
+ #endif // INCLUDED_SCRIPTCONTEXT
+diff --git a/source/scriptinterface/ScriptInterface.h b/source/scriptinterface/ScriptInterface.h
+--- a/source/scriptinterface/ScriptInterface.h
++++ b/source/scriptinterface/ScriptInterface.h
+@@ -74,7 +74,12 @@
+ 
+ // Using a global object for the context is a workaround until Simulation, AI, etc,
+ // use their own threads and also their own contexts.
++#ifdef __AROS__
++// (hidden: the AROS loader has no GOT)
++extern __attribute__((visibility("hidden"))) thread_local std::shared_ptr<ScriptContext> g_ScriptContext;
++#else
+ extern thread_local std::shared_ptr<ScriptContext> g_ScriptContext;
++#endif
+ 
+ /**
+  * Abstraction around a SpiderMonkey JS::Realm.

@@ -152,7 +152,7 @@ diff --git a/code/sys/con_tty.c b/code/sys/con_tty.c
 index d780f55c..da476964 100644
 --- a/code/sys/con_tty.c
 +++ b/code/sys/con_tty.c
-@@ -34,6 +34,42 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+@@ -34,6 +34,45 @@ Foundation, Inc., 51 Franklin St, Fifth
  #include <fcntl.h>
  #include <sys/time.h>
  
@@ -164,6 +164,9 @@ index d780f55c..da476964 100644
 + * arrow key has been handled, so dropping it costs at most a stray keystroke
 + * from a sequence the console did not recognise. */
 +#	define tcflush(fd, queue) ((void)(fd), (void)(queue), 0)
++
++/* Standard input is a descriptor of the C library, not a socket. */
++#	define select(n, r, w, e, t) __posixc_waitselect(n, r, w, e, t, NULL)
 +
 +/*
 +==================
@@ -195,7 +198,7 @@ index d780f55c..da476964 100644
  /*
  =============================================================
  tty console routines
-@@ -341,6 +377,10 @@ char *CON_Input( void )
+@@ -341,6 +380,10 @@ char *CON_Input( void )
  
  	if(ttycon_on)
  	{
@@ -268,7 +271,7 @@ diff --git a/code/sys/sys_unix.c b/code/sys/sys_unix.c
 index 2ed5f1b0..90d1289d 100644
 --- a/code/sys/sys_unix.c
 +++ b/code/sys/sys_unix.c
-@@ -32,8 +32,30 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+@@ -32,8 +32,33 @@ Foundation, Inc., 51 Franklin St, Fifth
  #include <stdlib.h>
  #include <dirent.h>
  #include <unistd.h>
@@ -294,12 +297,15 @@ index 2ed5f1b0..90d1289d 100644
 + * server convenience, not something the client needs. */
 +#	define mkfifo(path, mode) ((void)(path), (void)(mode), -1)
 +
++/* Standard input is a descriptor of the C library, not a socket. */
++#	define select(n, r, w, e, t) __posixc_waitselect(n, r, w, e, t, NULL)
++
 +#	include <proto/dos.h>
 +#endif
  #include <pwd.h>
  #include <libgen.h>
  #include <fcntl.h>
-@@ -44,6 +66,36 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+@@ -44,6 +69,36 @@ Foundation, Inc., 51 Franklin St, Fifth
  
  qboolean stdinIsATTY;
  
@@ -336,7 +342,7 @@ index 2ed5f1b0..90d1289d 100644
  static char execBuffer[ 1024 ];
  static char *execBufferPointer;
  static char *execArgv[ 16 ];
-@@ -155,6 +207,12 @@ Sys_HomeConfigPath
+@@ -155,6 +210,12 @@ Sys_HomeConfigPath
  */
  char *Sys_HomeConfigPath(void)
  {
@@ -349,7 +355,7 @@ index 2ed5f1b0..90d1289d 100644
  	static char homeConfigPath[ MAX_OSPATH ] = { 0 };
  	char *p;
  
-@@ -175,6 +233,7 @@ char *Sys_HomeConfigPath(void)
+@@ -175,6 +236,7 @@ char *Sys_HomeConfigPath(void)
  	}
  
  	return homeConfigPath;
@@ -357,7 +363,7 @@ index 2ed5f1b0..90d1289d 100644
  }
  
  /*
-@@ -184,6 +243,12 @@ Sys_HomeDataPath
+@@ -184,6 +246,12 @@ Sys_HomeDataPath
  */
  char *Sys_HomeDataPath(void)
  {
@@ -370,7 +376,7 @@ index 2ed5f1b0..90d1289d 100644
  	static char homeDataPath[ MAX_OSPATH ] = { 0 };
  	char *p;
  
-@@ -204,6 +269,7 @@ char *Sys_HomeDataPath(void)
+@@ -204,6 +272,7 @@ char *Sys_HomeDataPath(void)
  	}
  
  	return homeDataPath;
@@ -378,7 +384,7 @@ index 2ed5f1b0..90d1289d 100644
  }
  
  /*
-@@ -213,6 +279,12 @@ Sys_HomeStatePath
+@@ -213,6 +282,12 @@ Sys_HomeStatePath
  */
  char *Sys_HomeStatePath(void)
  {
@@ -391,7 +397,7 @@ index 2ed5f1b0..90d1289d 100644
  	static char homeStatePath[ MAX_OSPATH ] = { 0 };
  	char *p;
  
-@@ -233,6 +305,7 @@ char *Sys_HomeStatePath(void)
+@@ -233,6 +308,7 @@ char *Sys_HomeStatePath(void)
  	}
  
  	return homeStatePath;
@@ -399,7 +405,7 @@ index 2ed5f1b0..90d1289d 100644
  }
  
  /*
-@@ -640,12 +713,40 @@ Sys_Mkdir
+@@ -640,12 +716,40 @@ Sys_Mkdir
  */
  qboolean Sys_Mkdir( const char *path )
  {

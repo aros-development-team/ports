@@ -599,7 +599,7 @@ diff --git a/src/network/core/os_abstraction.h b/src/network/core/os_abstraction
 index 7f33b8ab6a..6edcb80637 100644
 --- a/src/network/core/os_abstraction.h
 +++ b/src/network/core/os_abstraction.h
-@@ -74,7 +74,58 @@ typedef unsigned long in_addr_t;
+@@ -74,7 +74,61 @@ typedef unsigned long in_addr_t;
  #	include <netinet/tcp.h>
  #	include <arpa/inet.h>
  #	include <net/if.h>
@@ -630,6 +630,9 @@ index 7f33b8ab6a..6edcb80637 100644
 +#		undef send
 +#		undef sendmsg
 +#		undef sendto
++/* Sockets are waited for with the select() of libnet, which calls
++ * WaitSelect() of bsdsocket.library. */
++extern "C" int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
 +/* The resolver entries are exported under RS_ names and <netdb.h> declares
 + * nothing, so these are the only declarations OpenTTD gets. */
 +int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
@@ -1262,6 +1265,22 @@ index df96c72e56..67f6db5eea 100644
  		}
  	}
  
+diff --git a/src/video/dedicated_v.cpp b/src/video/dedicated_v.cpp
+--- a/src/video/dedicated_v.cpp
++++ b/src/video/dedicated_v.cpp
+@@ -160,7 +160,12 @@ static bool InputWaiting()
+ 	FD_SET(STDIN, &readfds);
+ 
+ 	/* don't care about writefds and exceptfds: */
++#if defined(__AROS__)
++	/* Standard input is a descriptor of the C library, not a socket. */
++	return __posixc_waitselect(STDIN + 1, &readfds, nullptr, nullptr, &tv, nullptr) > 0;
++#else
+ 	return select(STDIN + 1, &readfds, nullptr, nullptr, &tv) > 0;
++#endif
+ }
+ 
+ #else
 diff --git a/src/video/video_driver.cpp b/src/video/video_driver.cpp
 index 349c832b60..4430fa99ad 100644
 --- a/src/video/video_driver.cpp

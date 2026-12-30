@@ -1264,7 +1264,29 @@ diff -ruN amiberry-lite-5.9.3/src/blitter.cpp amiberry-lite-5.9.3.aros/src/blitt
 diff -ruN amiberry-lite-5.9.3/src/bsdsocket.cpp amiberry-lite-5.9.3.aros/src/bsdsocket.cpp
 --- amiberry-lite-5.9.3/src/bsdsocket.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/bsdsocket.cpp	2026-11-22 18:09:43
-@@ -2165,3 +2165,11 @@
+@@ -1413,11 +1413,21 @@
+ static uae_u32 strErrptr, strReleaseVer;
+ 
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   (0L)		/* terminates array of TagItems. ti_Data unused */
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE (1L)		/* ignore this item, not end of array */
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   (2L)		/* ti_Data is pointer to another array of TagItems */
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   (3L)		/* skip this and the next ti_Data items */
++#endif
++#ifndef TAG_USER
+ #define TAG_USER   ((uae_u32)(1L << 31))
++#endif
+ 
+ #define SBTF_VAL 0x0000
+ #define SBTF_REF 0x8000
+@@ -2165,3 +2175,11 @@
  }
  
  #endif /* ! BSDSOCKET */
@@ -1685,6 +1707,28 @@ diff -ruN amiberry-lite-5.9.3/src/expansion.cpp amiberry-lite-5.9.3.aros/src/exp
  	{
  		_T("cdtvdmac"), _T("CDTV DMAC"), _T("Commodore"),
  		NULL, cdtv_init, NULL, NULL, ROMTYPE_CDTVDMAC | ROMTYPE_NOT, 0, 0, BOARD_AUTOCONFIG_Z2, true,
+diff -ruN amiberry-lite-5.9.3/src/filesys.cpp amiberry-lite-5.9.3.aros/src/filesys.cpp
+--- amiberry-lite-5.9.3/src/filesys.cpp	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/filesys.cpp	2026-12-30 20:40:00
+@@ -6413,10 +6413,18 @@
+ 
+ /* OS4 */
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   0
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE 1
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   2
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   3
++#endif
+ 
+ static void action_filesystem_attr(TrapContext *ctx, Unit *unit, dpacket *packet)
+ {
 diff -ruN amiberry-lite-5.9.3/src/fsusage.cpp amiberry-lite-5.9.3.aros/src/fsusage.cpp
 --- amiberry-lite-5.9.3/src/fsusage.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/fsusage.cpp	2026-11-22 18:09:43
@@ -1734,6 +1778,31 @@ diff -ruN amiberry-lite-5.9.3/src/include/audio.h amiberry-lite-5.9.3.aros/src/i
  bool audio_is_pull_event(void);
  bool audio_is_event_frame_possible(int);
  
+diff -ruN amiberry-lite-5.9.3/src/include/execio.h amiberry-lite-5.9.3.aros/src/include/execio.h
+--- amiberry-lite-5.9.3/src/include/execio.h	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/include/execio.h	2026-12-30 20:40:00
+@@ -53,11 +53,21 @@
+ #define DRIVE_NEWSTYLE 0x4E535459L   /* 'NSTY' */
+ #define NSCMD_DEVICEQUERY 0x4000
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   0
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE 1
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   2
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   3
++#endif
++#ifndef TAG_USER
+ #define TAG_USER   (1 << 31)
++#endif
+ 
+ #define NSDEVTYPE_UNKNOWN       0
+ #define NSDEVTYPE_GAMEPORT      1
 diff -ruN amiberry-lite-5.9.3/src/include/options.h amiberry-lite-5.9.3.aros/src/include/options.h
 --- amiberry-lite-5.9.3/src/include/options.h	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/include/options.h	2026-11-22 18:09:43
@@ -2260,6 +2329,31 @@ diff -ruN amiberry-lite-5.9.3/src/main.cpp amiberry-lite-5.9.3.aros/src/main.cpp
  }
  
  #ifndef NO_MAIN_IN_MAIN_C
+diff -ruN amiberry-lite-5.9.3/src/osdep/ahi_v2.cpp amiberry-lite-5.9.3.aros/src/osdep/ahi_v2.cpp
+--- amiberry-lite-5.9.3/src/osdep/ahi_v2.cpp	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/osdep/ahi_v2.cpp	2026-12-30 20:40:00
+@@ -365,11 +365,21 @@
+ static int ahi_paused;
+ static int ahi_active;
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   (0L)		/* terminates array of TagItems. ti_Data unused */
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE (1L)		/* ignore this item, not end of array */
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   (2L)		/* ti_Data is pointer to another array of TagItems */
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   (3L)		/* skip this and the next ti_Data items */
++#endif
++#ifndef TAG_USER
+ #define TAG_USER   ((uae_u32)(1L << 31))
++#endif
+ 
+ static uae_u32 gettag(uae_u32* tagpp, uae_u32* datap)
+ {
 diff -ruN amiberry-lite-5.9.3/src/osdep/amiberry.cpp amiberry-lite-5.9.3.aros/src/osdep/amiberry.cpp
 --- amiberry-lite-5.9.3/src/osdep/amiberry.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/osdep/amiberry.cpp	2026-11-23 14:04:55
@@ -8387,6 +8481,28 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/neon_helper.s amiberry-lite-5.9.3.aros/s
  
    subs      r1, r1, #2    @ We handle 2 words (64 bit) per loop: wordcount -= 2
  
+diff -ruN amiberry-lite-5.9.3/src/osdep/picasso96.cpp amiberry-lite-5.9.3.aros/src/osdep/picasso96.cpp
+--- amiberry-lite-5.9.3/src/osdep/picasso96.cpp	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/osdep/picasso96.cpp	2026-12-30 20:40:00
+@@ -154,10 +154,18 @@
+ #endif
+ #define P96TRACE2(x) do { write_log x; } while(0)
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   (0L)		/* terminates array of TagItems. ti_Data unused */
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE (1L)		/* ignore this item, not end of array */
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   (2L)		/* ti_Data is pointer to another array of TagItems */
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   (3L)		/* skip this and the next ti_Data items */
++#endif
+ 
+ static uae_u8 all_ones_bitmap, all_zeros_bitmap; /* yuk */
+ 
 diff -ruN amiberry-lite-5.9.3/src/osdep/registry.cpp amiberry-lite-5.9.3.aros/src/osdep/registry.cpp
 --- amiberry-lite-5.9.3/src/osdep/registry.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/osdep/registry.cpp	2026-11-22 18:09:43
@@ -8702,6 +8818,22 @@ diff -ruN amiberry-lite-5.9.3/src/osdep/target.h amiberry-lite-5.9.3.aros/src/os
 +
  extern struct sound_device* sound_devices[MAX_SOUND_DEVICES];
  extern struct sound_device* record_devices[MAX_SOUND_DEVICES];
+diff -ruN amiberry-lite-5.9.3/src/osdep/vpar.cpp amiberry-lite-5.9.3.aros/src/osdep/vpar.cpp
+--- amiberry-lite-5.9.3/src/osdep/vpar.cpp	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/osdep/vpar.cpp	2026-12-30 20:23:06
+@@ -159,7 +159,12 @@
+ 	FD_SET(par_fd, &fds);
+ 	FD_ZERO(&fde);
+ 	FD_SET(par_fd, &fde);
++#ifdef __AROS__
++	/* The parallel port file is a descriptor of the C library, not a socket */
++	int num_ready = __posixc_waitselect(FD_SETSIZE, &fds, nullptr, &fde, nullptr, nullptr);
++#else
+ 	int num_ready = select (FD_SETSIZE, &fds, nullptr, &fde, nullptr);
++#endif
+ 	if (num_ready > 0) {
+ 		if (FD_ISSET(par_fd, &fde)) {
+ 			if (vpar_debug) {
 diff -ruN amiberry-lite-5.9.3/src/osdep/writelog.cpp amiberry-lite-5.9.3.aros/src/osdep/writelog.cpp
 --- amiberry-lite-5.9.3/src/osdep/writelog.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/osdep/writelog.cpp	2026-11-22 18:09:43
@@ -9111,6 +9243,28 @@ diff -ruN amiberry-lite-5.9.3/src/sounddep/sound.cpp amiberry-lite-5.9.3.aros/sr
  	}
  
  	if (bytes_to_copy < s->pullbufferlen) {
+diff -ruN amiberry-lite-5.9.3/src/tabletlibrary.cpp amiberry-lite-5.9.3.aros/src/tabletlibrary.cpp
+--- amiberry-lite-5.9.3/src/tabletlibrary.cpp	2026-09-18 07:47:51
++++ amiberry-lite-5.9.3.aros/src/tabletlibrary.cpp	2026-12-30 20:40:00
+@@ -110,10 +110,18 @@
+ 	return 0;
+ }
+ 
++#ifndef TAG_DONE
+ #define TAG_DONE   (0L)		/* terminates array of TagItems. ti_Data unused */
++#endif
++#ifndef TAG_IGNORE
+ #define TAG_IGNORE (1L)		/* ignore this item, not end of array */
++#endif
++#ifndef TAG_MORE
+ #define TAG_MORE   (2L)		/* ti_Data is pointer to another array of TagItems */
++#endif
++#ifndef TAG_SKIP
+ #define TAG_SKIP   (3L)		/* skip this and the next ti_Data items */
++#endif
+ 
+ static uae_u32 REGPARAM2 lib_allocfunc (TrapContext *ctx)
+ {
 diff -ruN amiberry-lite-5.9.3/src/uaelib.cpp amiberry-lite-5.9.3.aros/src/uaelib.cpp
 --- amiberry-lite-5.9.3/src/uaelib.cpp	2026-09-18 07:47:51
 +++ amiberry-lite-5.9.3.aros/src/uaelib.cpp	2026-11-22 18:09:43

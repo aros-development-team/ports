@@ -131,6 +131,20 @@ index c89637e5..b602ed50 100644
  netadr_t net_local_adr;
  
  #define LOOPBACK 0x7f000001
+@@ -1010,10 +1038,13 @@ NET_Sleep(int msec)
+ 
+ 	FD_ZERO(&fdset);
+ 
++#ifndef __AROS__
++	/* Standard input is not a socket: it can not be waited for here. */
+ 	if (stdin_active)
+ 	{
+ 		FD_SET(0, &fdset); /* stdin is processed too */
+ 	}
++#endif
+ 
+ 	FD_SET(ip_sockets[NS_SERVER], &fdset); /* IPv4 network socket */
+ 	FD_SET(ip6_sockets[NS_SERVER], &fdset); /* IPv6 network socket */
 diff --git a/src/backends/unix/shared/hunk.c b/src/backends/unix/shared/hunk.c
 index eebb49ca..38a36269 100644
 --- a/src/backends/unix/shared/hunk.c
@@ -234,7 +248,7 @@ index 0c7543f4..149d218b 100644
  #include <fcntl.h>
  #include <stdlib.h>
  #include <stdarg.h>
-@@ -48,8 +50,21 @@
+@@ -48,8 +50,28 @@
  #include "../../common/header/common.h"
  #include "../../common/header/glob.h"
  
@@ -249,6 +263,13 @@ index 0c7543f4..149d218b 100644
 +#endif
 +#endif
 +
++#ifdef __AROS__
++#include <sys/select.h>
++
++/* Standard input is a descriptor of the C library, not a socket. */
++#define select(n, r, w, e, t) __posixc_waitselect(n, r, w, e, t, NULL)
++#endif
++
  // Pointer to game library
 +#ifndef YQ2_STATIC_LINK
  static void *game_library;
@@ -256,7 +277,7 @@ index 0c7543f4..149d218b 100644
  
  // Evil hack to determine if stdin is available
  qboolean stdin_active = true;
-@@ -406,6 +421,23 @@ Sys_FindClose(void)
+@@ -406,6 +428,23 @@ Sys_FindClose(void)
  
  /* ================================================================ */
  
@@ -280,7 +301,7 @@ index 0c7543f4..149d218b 100644
  void
  Sys_UnloadGame(void)
  {
-@@ -508,6 +540,7 @@ Sys_GetGameAPI(void *parms)
+@@ -508,6 +547,7 @@ Sys_GetGameAPI(void *parms)
  
  	return GetGameAPI(parms);
  }
@@ -288,7 +309,7 @@ index 0c7543f4..149d218b 100644
  
  /* ================================================================ */
  
-@@ -648,6 +681,11 @@ Sys_RemoveDir(const char *path)
+@@ -648,6 +688,11 @@ Sys_RemoveDir(const char *path)
  qboolean
  Sys_Realpath(const char *in, char *out, size_t size)
  {
@@ -300,7 +321,7 @@ index 0c7543f4..149d218b 100644
  	char *converted = realpath(in, NULL);
  
  	if (converted == NULL)
-@@ -660,10 +698,44 @@ Sys_Realpath(const char *in, char *out, size_t size)
+@@ -660,10 +705,44 @@ Sys_Realpath(const char *in, char *out,
  	free(converted);
  
  	return true;
@@ -345,7 +366,7 @@ index 0c7543f4..149d218b 100644
  void *
  Sys_GetProcAddress(void *handle, const char *sym)
  {
-@@ -734,6 +806,7 @@ Sys_LoadLibrary(const char *path, const char *sym, void **handle)
+@@ -734,6 +813,7 @@ Sys_LoadLibrary(const char *path, const
  
  	return entry;
  }

@@ -114,8 +114,8 @@ ports-game-0ad-premake : $(ZAD_PREMAKE)
 ####################################################################################################
 # the engine
 
-ZAD_CC          := $(strip $(subst $(CC_PREFIX),,$(TARGET_CC)))
-ZAD_CXX         := $(strip $(subst $(CC_PREFIX),,$(TARGET_CXX)))
+ZAD_CC          := $(strip $(subst $(CC_PREFIX),,$(TARGET_CC)) $(TARGET_SYSROOT))
+ZAD_CXX         := $(strip $(subst $(CC_PREFIX),,$(TARGET_CXX)) $(TARGET_SYSROOT))
 
 ZAD_OPTIONS     := --without-atlas --without-tests --without-nvtt --without-lobby \
                    --without-miniupnpc --without-dap-interface --minimal-flags
@@ -201,8 +201,8 @@ $(ZAD_PUBLIC)/public.zip : $(ZAD_DATADIR)/mods/public/public.zip $(SRCDIR)/$(CUR
 ports-game-0ad-data : $(ZAD_PUBLIC)/public.zip
 	@$(ECHO) "Copying    0 A.D. data..."
 	%mkdirs_q $(TARGETDIR)/data/mods/mod $(TARGETDIR)/data/config $(TARGETDIR)/data/l10n
-	$(Q)$(CP) -u $(ZAD_DATADIR)/mods/mod/mod.zip $(TARGETDIR)/data/mods/mod/
-	$(Q)$(CP) -u $(ZAD_DATADIR)/config/default.cfg $(ZAD_DATADIR)/config/keys.txt $(TARGETDIR)/data/config/
+	$(Q)$(CP) $(ZAD_DATADIR)/mods/mod/mod.zip $(TARGETDIR)/data/mods/mod/
+	$(Q)$(CP) $(ZAD_DATADIR)/config/default.cfg $(ZAD_DATADIR)/config/keys.txt $(TARGETDIR)/data/config/
 
 ####################################################################################################
 # icon (made from the one in the source tree) and documentation

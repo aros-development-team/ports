@@ -1764,7 +1764,20 @@ diff --git a/src/engine/sys/con_tty.cpp b/src/engine/sys/con_tty.cpp
 index 67d17f4..066e0c1 100644
 --- a/src/engine/sys/con_tty.cpp
 +++ b/src/engine/sys/con_tty.cpp
-@@ -272,6 +272,15 @@ Initialize the console input (tty mode if possible)
+@@ -43,6 +43,12 @@
+ #include <sys/select.h>
+ 
+ #include "framework/ConsoleField.h"
++
++#ifdef __AROS__
++// Standard input and output are descriptors of the C library, not sockets.
++#define select( count, readSet, writeSet, exceptSet, timeout ) \
++	__posixc_waitselect( count, readSet, writeSet, exceptSet, timeout, nullptr )
++#endif
+ 
+ /*
+ =============================================================
+@@ -272,6 +278,15 @@ Initialize the console input (tty mode if possible)
  */
  void CON_Init_TTY()
  {

@@ -39,9 +39,10 @@ SOLIDCRAFT_GENDIR       := $(GENDIR)/$(CURDIR)
 SOLIDCRAFT_TARGETDIR    := $(SOLIDCRAFT_GENDIR)/target
 SOLIDCRAFT_CARGO_CONFIG := $(SOLIDCRAFT_GENDIR)/cargo-config.toml
 SOLIDCRAFT_DESTDIR      := $(AROS_CONTRIB)/MultiMedia/Gfx/SolidCraft
-# Per build tree: the fetch also moves this tree's Cargo.lock to the crate
-# stores' versions (the downloads go to the shared cargo home).
-SOLIDCRAFT_CRATES_FETCHED := $(SOLIDCRAFT_GENDIR)/.solidcraft-$(SOLIDCRAFT_REV)-fetched
+# Kept beside the Cargo.lock it stands for: the fetch also moves that file to
+# the crate stores' versions (the downloads go to the shared cargo home), and
+# a source that is unpacked again needs that again.
+SOLIDCRAFT_CRATES_FETCHED := $(SOLIDCRAFT_SRCDIR)/.solidcraft-$(SOLIDCRAFT_REV)-fetched
 
 SOLIDCRAFT_CARGO     := $(CONTRIB_RUST_CARGO) --config $(SOLIDCRAFT_CARGO_CONFIG)
 SOLIDCRAFT_MANIFEST  := --manifest-path $(SOLIDCRAFT_SRCDIR)/Cargo.toml

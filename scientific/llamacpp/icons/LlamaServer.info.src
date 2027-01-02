@@ -1,0 +1,3 @@
+TYPE = TOOL
+TOOLTYPE = "(ARGS=-m Work:models/model.gguf --host 127.0.0.1 --port 8080)"
+TOOLTYPE = "DONOTWAIT"

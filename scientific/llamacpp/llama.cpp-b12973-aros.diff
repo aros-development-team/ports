@@ -1,0 +1,2520 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 93543de..86124d1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,5 +1,10 @@
+ cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit target directories.
+ project("llama.cpp" C CXX)
++
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # socket numbers are system-wide on AROS and pass the default fd_set size of 64
++    add_compile_definitions(_GNU_SOURCE FD_SETSIZE=1024)
++endif()
+ include(CheckIncludeFileCXX)
+ 
+ ### llama.cpp version
+@@ -103,7 +108,8 @@ endif()
+ 
+ # subprocess spawning isn't a supported/sandbox-friendly operation on mobile OSes or in WASM
+ if (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR CMAKE_SYSTEM_NAME STREQUAL "Android" OR ANDROID
+-        OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
++        OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten" OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI"
++        OR CMAKE_SYSTEM_NAME STREQUAL "AROS")
+     set(LLAMA_SUBPROCESS_DEFAULT OFF)
+ else()
+     set(LLAMA_SUBPROCESS_DEFAULT ON)
+@@ -236,6 +242,10 @@ add_subdirectory(src)
+ # utils, programs, examples and tests
+ #
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    add_subdirectory(aros)
++endif()
++
+ add_subdirectory(vendor)
+ 
+ if (LLAMA_BUILD_COMMON)
+diff --git a/aros/CMakeLists.txt b/aros/CMakeLists.txt
+new file mode 100644
+index 0000000..7fddc20
+--- /dev/null
++++ b/aros/CMakeLists.txt
+@@ -0,0 +1,15 @@
++# What the AROS build adds: the socket calls as real functions over bsdsocket.library, poll() and timegm().
++
++add_library(llama-aros STATIC aros-sockets.c aros-compat.c)
++target_include_directories(llama-aros SYSTEM PRIVATE include)
++target_compile_definitions(llama-aros PRIVATE BSDSOCKET_NOLIBDEFINES)
++target_compile_options(llama-aros PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/include/aros-compat.h)
++
++add_library(llama-aros-compat INTERFACE)
++target_compile_options(llama-aros-compat INTERFACE -include ${CMAKE_CURRENT_SOURCE_DIR}/include/aros-compat.h)
++target_link_libraries(llama-aros-compat INTERFACE llama-aros)
++
++add_library(llama-aros-sockets INTERFACE)
++target_include_directories(llama-aros-sockets SYSTEM INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++target_compile_definitions(llama-aros-sockets INTERFACE BSDSOCKET_NOLIBDEFINES LLAMA_AROS_SOCKETS)
++target_link_libraries(llama-aros-sockets INTERFACE llama-aros-compat)
+diff --git a/aros/aros-commodity.c b/aros/aros-commodity.c
+new file mode 100644
+index 0000000..9912567
+--- /dev/null
++++ b/aros/aros-commodity.c
+@@ -0,0 +1,183 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++*/
++
++/* A long-running tool as a commodity: listed in Exchange, stopped by it or by a Ctrl-C break.
++   The tool runs on a thread; the program's first task only waits. A thread cannot take the break: the waits of
++   the thread library use that signal for themselves. */
++#include <pthread.h>
++
++#include <proto/alib.h>
++#include <proto/commodities.h>
++#include <proto/dos.h>
++#include <proto/exec.h>
++#include <proto/icon.h>
++#include <dos/dos.h>
++#include <workbench/startup.h>
++#include <libraries/commodities.h>
++
++#include <string.h>
++
++#include "aros-commodity.h"
++
++struct Library *CxBase;
++
++static struct {
++    int         (*fn)(int, char **);
++    int           argc;
++    char        **argv;
++    int           rc;
++    struct Task  *waiter;
++    ULONG         done_sig;
++} run;
++
++static ULONG also_sigs;
++static void (*also_handle)(void);
++
++/* Started from Workbench there is no command line: argc is 0 and argv the start message. The options are then
++   the ARGS tool type of the program's icon, written as on a command line ("double quotes" keep spaces), e.g.
++   ARGS=-m Work:models/model.gguf --port 8080 */
++void aros_wb_args(int *argc, char ***argv)
++{
++    static char *vec[64];
++    static char line[1024], name[108];
++    struct WBStartup *wb = (struct WBStartup *)*argv;
++    struct Library *IconBase;
++    struct DiskObject *icon;
++    BPTR old;
++    int n = 0;
++    char *p = line;
++
++    if (*argc != 0 || wb == NULL || wb->sm_NumArgs < 1)
++        return;
++    strncpy(name, (const char *)wb->sm_ArgList[0].wa_Name, sizeof(name) - 1);
++    vec[n++] = name;
++    if ((IconBase = OpenLibrary((CONST_STRPTR)"icon.library", 0))) {
++        old = CurrentDir(wb->sm_ArgList[0].wa_Lock);
++        if ((icon = GetDiskObject((CONST_STRPTR)name))) {
++            const char *args = (const char *)FindToolType((const STRPTR *)icon->do_ToolTypes, (STRPTR)"ARGS");
++
++            if (args)
++                strncpy(line, args, sizeof(line) - 1);
++            FreeDiskObject(icon);
++        }
++        CurrentDir(old);
++        CloseLibrary(IconBase);
++    }
++    while (*p && n < 63) {
++        while (*p == ' ' || *p == '\t')
++            p++;
++        if (!*p)
++            break;
++        if (*p == '"') {
++            vec[n++] = ++p;
++            while (*p && *p != '"')
++                p++;
++        } else {
++            vec[n++] = p;
++            while (*p && *p != ' ' && *p != '\t')
++                p++;
++        }
++        if (*p)
++            *p++ = 0;
++    }
++    vec[n] = NULL;
++    *argc = n;
++    *argv = vec;
++}
++
++void aros_also_wait(unsigned long sigs, void (*handle)(void))
++{
++    also_sigs = sigs;
++    also_handle = handle;
++}
++
++static void *run_thread(void *arg)
++{
++    (void)arg;
++    run.rc = run.fn(run.argc, run.argv);
++    Signal(run.waiter, run.done_sig);
++    return NULL;
++}
++
++int aros_commodity_run(const char *name, const char *title, const char *descr, unsigned long stack,
++                       int (*fn)(int, char **), void (*stop)(void), int argc, char **argv)
++{
++    struct MsgPort *port = NULL;
++    CxObj *broker = NULL;
++    struct NewBroker nb;
++    pthread_attr_t attr;
++    pthread_t thread;
++    BYTE sigbit = AllocSignal(-1);
++    ULONG cxsig = 0;
++    int finished = 0, started;
++
++    if (sigbit < 0)
++        return 20;
++    run.fn = fn;
++    run.argc = argc;
++    run.argv = argv;
++    run.rc = 20;
++    run.waiter = FindTask(NULL);
++    run.done_sig = 1UL << sigbit;
++
++    if ((CxBase = OpenLibrary((CONST_STRPTR)"commodities.library", 0)) && (port = CreateMsgPort())) {
++        memset(&nb, 0, sizeof nb);
++        nb.nb_Version = NB_VERSION;
++        nb.nb_Name = (STRPTR)(IPTR)name;
++        nb.nb_Title = (STRPTR)(IPTR)title;
++        nb.nb_Descr = (STRPTR)(IPTR)descr;
++        nb.nb_Port = port;
++        if ((broker = CxBroker(&nb, NULL)))
++            ActivateCxObj(broker, TRUE);
++        cxsig = 1UL << port->mp_SigBit;
++    }
++
++    pthread_attr_init(&attr);
++    pthread_attr_setstacksize(&attr, stack);
++    started = pthread_create(&thread, &attr, run_thread, NULL) == 0;
++    pthread_attr_destroy(&attr);
++
++    while (started && !finished) {
++        ULONG sigs = Wait(run.done_sig | cxsig | also_sigs | SIGBREAKF_CTRL_C);
++        int want = (sigs & SIGBREAKF_CTRL_C) != 0;
++        struct Message *m;
++
++        if (sigs & run.done_sig)
++            finished = 1;
++        if ((sigs & also_sigs) && also_handle)
++            also_handle();
++        while (port && (m = GetMsg(port))) {
++            ULONG type = CxMsgType((CxMsg *)m), id = CxMsgID((CxMsg *)m);
++
++            ReplyMsg(m);
++            if (type != CXM_COMMAND)
++                continue;
++            if (id == CXCMD_KILL)
++                want = 1;
++            else if (id == CXCMD_DISABLE)
++                ActivateCxObj(broker, FALSE);
++            else if (id == CXCMD_ENABLE)
++                ActivateCxObj(broker, TRUE);
++        }
++        /* the tool's threads cannot be ended from here: every request asks again, and the wait goes on */
++        if (want && !finished)
++            stop();
++    }
++    if (started)
++        pthread_join(thread, NULL);
++
++    if (broker)
++        DeleteCxObjAll(broker);
++    if (port) {
++        struct Message *m;
++
++        while ((m = GetMsg(port)))
++            ReplyMsg(m);
++        DeleteMsgPort(port);
++    }
++    if (CxBase)
++        CloseLibrary(CxBase);
++    FreeSignal(sigbit);
++    return run.rc;
++}
+diff --git a/aros/aros-commodity.h b/aros/aros-commodity.h
+new file mode 100644
+index 0000000..f1d0e2d
+--- /dev/null
++++ b/aros/aros-commodity.h
+@@ -0,0 +1,29 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++*/
++
++#ifndef AROS_COMMODITY_H
++#define AROS_COMMODITY_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Runs fn(argc, argv) on a thread with a stack of `stack` bytes and returns its result. Meanwhile the calling task
++   is listed in Exchange under `name` and calls stop() when a Ctrl-C break arrives or Exchange removes it. The
++   program ends when fn returns. */
++int aros_commodity_run(const char *name, const char *title, const char *descr, unsigned long stack,
++                       int (*fn)(int, char **), void (*stop)(void), int argc, char **argv);
++
++/* Started from Workbench (argc 0): the options of the ARGS tool type of the program's icon become argc and argv. */
++void aros_wb_args(int *argc, char ***argv);
++
++/* More for the waiting task to serve (an ARexx port, say): its signals, and what to call when one arrives.
++   Set before aros_commodity_run. */
++void aros_also_wait(unsigned long sigs, void (*handle)(void));
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/aros-compat.c b/aros/aros-compat.c
+new file mode 100644
+index 0000000..21132df
+--- /dev/null
++++ b/aros/aros-compat.c
+@@ -0,0 +1,35 @@
++#include "aros-compat.h"
++
++/* days from 1970-01-01 to the first day of the given month of the proleptic Gregorian calendar */
++static long long days_from_civil(long long y, int m)
++{
++    long long era, yoe, doy, doe;
++
++    y -= m <= 2;
++    era = (y >= 0 ? y : y - 399) / 400;
++    yoe = y - era * 400;
++    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5;
++    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    return era * 146097 + doe - 719468;
++}
++
++time_t timegm(struct tm *tm)
++{
++    long long year = 1900LL + tm->tm_year + tm->tm_mon / 12;
++    int mon = tm->tm_mon % 12;
++    long long days, t;
++    time_t r;
++    struct tm *n;
++
++    if (mon < 0) {
++        mon += 12;
++        year--;
++    }
++    days = days_from_civil(year, mon + 1) + tm->tm_mday - 1;
++    t = ((days * 24 + tm->tm_hour) * 60 + tm->tm_min) * 60 + tm->tm_sec;
++    r = (time_t)t;
++    /* as mktime does, hand back the normalised fields */
++    if ((n = gmtime(&r)) != NULL)
++        *tm = *n;
++    return r;
++}
+diff --git a/aros/aros-rexx.cpp b/aros/aros-rexx.cpp
+new file mode 100644
+index 0000000..4f9e86f
+--- /dev/null
++++ b/aros/aros-rexx.cpp
+@@ -0,0 +1,282 @@
++// An ARexx port for the server: the OpenAI endpoints for programs that speak ARexx instead of HTTP.
++//   CHAT <text>            one question, the answer as the result (POST /v1/chat/completions)
++//   SYSTEM [text]          the system message CHAT sends first; without text, none
++//   GET <path>             e.g. GET /v1/models: the reply body as the result
++//   POST <path> <json>     e.g. POST /v1/chat/completions {"messages":[...]}: the reply body as the result
++//   GETFILE <file> <path>  as GET and POST, the reply body written to <file> (an AROS path, "a b" in quotes);
++//   POSTFILE <file> <path> <json>   the result is its length. For replies longer than an ARexx string holds
++//   STATUS                 address and health
++//   QUIT                   stops the server
++// RC 0: done; for GET and POST that is any reply of the server, also an error reply: its JSON says so, as over
++// HTTP. RC 5: CHAT got no answer text (the secondary code is the HTTP status), a file could not be written, or
++// the result is longer than an ARexx string holds, 65535 bytes (the secondary code is its length: use GETFILE
++// or POSTFILE). RC 10: unknown command or missing argument. RC 20: the server did not reply.
++// Each command runs on its own thread and asks the server over its own port, as any other client does.
++#include <pthread.h>
++
++#include "httplib.h"
++#include <nlohmann/json.hpp>
++
++#include <string>
++
++extern "C" {
++#include <dos/dosextens.h>
++#include <proto/dos.h>
++#include <proto/exec.h>
++#include <proto/rexxsyslib.h>
++#include <rexx/errors.h>
++#include <rexx/storage.h>
++}
++
++#include "aros-rexx.h"
++
++extern "C" struct RxsLib *RexxSysBase;
++struct RxsLib *RexxSysBase;
++
++static struct MsgPort *rx_port;
++static char            rx_name[32];
++static std::string     rx_host = "127.0.0.1";
++static int             rx_tcp = 8080;
++static std::string     rx_system;
++static bool            rx_tls;         // the server serves HTTPS
++static pthread_mutex_t rx_lock = PTHREAD_MUTEX_INITIALIZER;
++static void          (*rx_stop)(void);
++
++static std::string upper(std::string s)
++{
++    for (char &c : s)
++        if (c >= 'a' && c <= 'z')
++            c -= 'a' - 'A';
++    return s;
++}
++
++// the first word of `s`, or its first "quoted part", and what follows it
++static void split(const std::string &s, std::string &word, std::string &rest)
++{
++    size_t a = s.find_first_not_of(" \t"), b;
++
++    word.clear();
++    rest.clear();
++    if (a == std::string::npos)
++        return;
++    if (s[a] == '"' && (b = s.find('"', a + 1)) != std::string::npos) {
++        word = s.substr(a + 1, b - a - 1);
++        b++;
++    } else {
++        b = s.find_first_of(" \t", a);
++        word = s.substr(a, b == std::string::npos ? std::string::npos : b - a);
++    }
++    if (b != std::string::npos && (b = s.find_first_not_of(" \t", b)) != std::string::npos)
++        rest = s.substr(b);
++}
++
++// the HTTP status, 0 without a reply; `out` gets the body
++static int ask(const std::string &method, const std::string &path, const std::string &body, std::string &out)
++{
++    // this machine's own server: its certificate is not checked
++    httplib::Client cli((rx_tls ? "https://" : "http://") + rx_host + ":" + std::to_string(rx_tcp));
++
++#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
++    cli.enable_server_certificate_verification(false);
++#endif
++    cli.set_connection_timeout(5, 0);
++    cli.set_read_timeout(600, 0);
++    auto res = method == "GET" ? cli.Get(path) : cli.Post(path, body, "application/json");
++    if (!res)
++        return 0;
++    out = res->body;
++    return res->status;
++}
++
++static bool save(const std::string &file, const std::string &data)
++{
++    // no "Please insert volume" requester for a name that is wrong: the command fails instead
++    struct Process *me = (struct Process *)FindTask(NULL);
++    APTR window = me->pr_WindowPtr;
++    BPTR fh;
++    bool ok;
++
++    me->pr_WindowPtr = (APTR)-1;
++    fh = Open((CONST_STRPTR)file.c_str(), MODE_NEWFILE);
++    me->pr_WindowPtr = window;
++    if (!fh)
++        return false;
++    ok = Write(fh, const_cast<char *>(data.data()), data.size()) == (LONG)data.size();
++    Close(fh);
++    if (!ok)
++        DeleteFile((CONST_STRPTR)file.c_str());
++    return ok;
++}
++
++static long run(const std::string &line, std::string &out, long &rc2)
++{
++    std::string cmd, arg, path, json;
++    int status;
++
++    split(line, cmd, arg);
++    cmd = upper(cmd);
++    if (cmd == "CHAT") {
++        nlohmann::json req, msgs = nlohmann::json::array();
++        std::string sys, body;
++
++        if (arg.empty())
++            return RC_ERROR;
++        pthread_mutex_lock(&rx_lock);
++        sys = rx_system;
++        pthread_mutex_unlock(&rx_lock);
++        if (!sys.empty())
++            msgs.push_back({ { "role", "system" }, { "content", sys } });
++        msgs.push_back({ { "role", "user" }, { "content", arg } });
++        req["messages"] = msgs;
++        status = ask("POST", "/v1/chat/completions",
++                     req.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), body);
++        if (!status)
++            return RC_FATAL;
++        auto reply = nlohmann::json::parse(body, nullptr, false);
++        if (status != 200 || reply.is_discarded() || !reply.contains("choices") || reply["choices"].empty()) {
++            rc2 = status;
++            return RC_WARN;
++        }
++        out = reply["choices"][0]["message"].value("content", "");
++        return RC_OK;
++    }
++    if (cmd == "SYSTEM") {
++        pthread_mutex_lock(&rx_lock);
++        rx_system = arg;
++        pthread_mutex_unlock(&rx_lock);
++        return RC_OK;
++    }
++    if (cmd == "GET" || cmd == "POST") {
++        split(arg, path, json);
++        if (path.empty() || path[0] != '/' || (cmd == "POST" && json.empty()))
++            return RC_ERROR;
++        return ask(cmd, path, json, out) ? RC_OK : RC_FATAL;
++    }
++    if (cmd == "GETFILE" || cmd == "POSTFILE") {
++        std::string file, rest, body;
++
++        split(arg, file, rest);
++        split(rest, path, json);
++        if (file.empty() || path.empty() || path[0] != '/' || (cmd == "POSTFILE" && json.empty()))
++            return RC_ERROR;
++        if (!ask(cmd == "GETFILE" ? "GET" : "POST", path, json, body))
++            return RC_FATAL;
++        if (!save(file, body))
++            return RC_WARN;
++        out = std::to_string(body.size());
++        return RC_OK;
++    }
++    if (cmd == "STATUS") {
++        std::string health;
++
++        status = ask("GET", "/health", "", health);
++        out = std::string(rx_tls ? "https://" : "http://") + rx_host + ":" + std::to_string(rx_tcp) + " PORT=" + rx_name + " "
++              + (status == 200 ? "READY" : status ? "LOADING" : "DOWN");
++        return RC_OK;
++    }
++    if (cmd == "QUIT") {
++        if (rx_stop)
++            rx_stop();
++        return RC_OK;
++    }
++    return RC_ERROR;
++}
++
++static void *serve_one(void *arg)
++{
++    struct RexxMsg *rm = (struct RexxMsg *)arg;
++    std::string out;
++    long rc2 = 0, rc = run(rm->rm_Args[0] ? (const char *)rm->rm_Args[0] : "", out, rc2);
++
++    if (rc == RC_OK && out.size() > 65535) {
++        rc = RC_WARN;
++        rc2 = (long)out.size();
++    }
++
++    rm->rm_Result1 = rc;
++    rm->rm_Result2 = rc2;
++    if (rc == RC_OK && (rm->rm_Action & RXFF_RESULT) && !out.empty())
++        rm->rm_Result2 = (IPTR)CreateArgstring((CONST UBYTE *)out.c_str(), out.size());
++    ReplyMsg(&rm->rm_Node);
++    return NULL;
++}
++
++extern "C" void llama_rexx_tls(int on)
++{
++    rx_tls = on != 0;
++}
++
++extern "C" unsigned long llama_rexx_open(const char *host, int tcp_port, void (*stop)(void))
++{
++    rx_stop = stop;
++    rx_tcp = tcp_port;
++    // a server that listens on every address is asked on this machine's own
++    rx_host = (!host || !*host || strcmp(host, "0.0.0.0") == 0) ? "127.0.0.1" : host;
++    if (!(RexxSysBase = (struct RxsLib *)OpenLibrary((CONST_STRPTR)"rexxsyslib.library", 0)))
++        return 0;
++    if (!(rx_port = CreateMsgPort()))
++        return 0;
++    Forbid();
++    for (int n = 1; n < 100; n++) {
++        if (n == 1)
++            snprintf(rx_name, sizeof rx_name, "LLAMASERVER");
++        else
++            snprintf(rx_name, sizeof rx_name, "LLAMASERVER.%d", n);
++        if (!FindPort((CONST_STRPTR)rx_name))
++            break;
++    }
++    rx_port->mp_Node.ln_Name = rx_name;
++    rx_port->mp_Node.ln_Pri = 0;
++    AddPort(rx_port);
++    Permit();
++    return 1UL << rx_port->mp_SigBit;
++}
++
++extern "C" void llama_rexx_handle(void)
++{
++    struct Message *m;
++
++    while (rx_port && (m = GetMsg(rx_port))) {
++        struct RexxMsg *rm = (struct RexxMsg *)m;
++        pthread_attr_t attr;
++        pthread_t t;
++
++        if (!IsRexxMsg(rm)) {
++            ReplyMsg(m);
++            continue;
++        }
++        pthread_attr_init(&attr);
++        pthread_attr_setstacksize(&attr, 2UL * 1024 * 1024);
++        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++        if (pthread_create(&t, &attr, serve_one, rm) != 0) {
++            rm->rm_Result1 = RC_FATAL;
++            rm->rm_Result2 = 0;
++            ReplyMsg(m);
++        }
++        pthread_attr_destroy(&attr);
++    }
++}
++
++extern "C" const char *llama_rexx_name(void)
++{
++    return rx_name;
++}
++
++extern "C" void llama_rexx_close(void)
++{
++    struct Message *m;
++
++    if (rx_port) {
++        RemPort(rx_port);
++        while ((m = GetMsg(rx_port))) {
++            ((struct RexxMsg *)m)->rm_Result1 = RC_FATAL;
++            ((struct RexxMsg *)m)->rm_Result2 = 0;
++            ReplyMsg(m);
++        }
++        DeleteMsgPort(rx_port);
++        rx_port = NULL;
++    }
++    if (RexxSysBase)
++        CloseLibrary((struct Library *)RexxSysBase);
++    RexxSysBase = NULL;
++}
+diff --git a/aros/aros-rexx.h b/aros/aros-rexx.h
+new file mode 100644
+index 0000000..528eda5
+--- /dev/null
++++ b/aros/aros-rexx.h
+@@ -0,0 +1,21 @@
++// The ARexx port of the server (aros-rexx.cpp).
++#ifndef LLAMA_AROS_REXX_H
++#define LLAMA_AROS_REXX_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// open returns the port's signal, 0 without rexxsyslib.library
++unsigned long llama_rexx_open(const char *host, int tcp_port, void (*stop)(void));
++void llama_rexx_handle(void);
++// The server serves HTTPS: the port asks it that way. Before open.
++void llama_rexx_tls(int on);
++const char *llama_rexx_name(void);
++void llama_rexx_close(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/aros-sockets.c b/aros/aros-sockets.c
+new file mode 100644
+index 0000000..7797be4
+--- /dev/null
++++ b/aros/aros-sockets.c
+@@ -0,0 +1,320 @@
++/*
++ * The socket calls as real functions over bsdsocket.library, for C++ sources.
++ *
++ * The SDK reaches the library through function-like macros named socket(), bind(), send() ..., which
++ * rewrite C++ members of those names. Sources that use sockets are compiled with BSDSOCKET_NOLIBDEFINES
++ * and call the functions here. One library base serves every thread of the program
++ * (SBTC_CAN_SHARE_LIBRARY_BASES); the descriptors are the C library's too, so close(), read(), write()
++ * and fcntl() work on them.
++ */
++#define __CONFIG_ROADSHOW__
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
++#include <netdb.h>
++#include <errno.h>
++#include <string.h>
++
++#include <exec/libraries.h>
++#include <utility/hooks.h>
++#include <utility/tagitem.h>
++#include <aros/asmcall.h>
++#include <aros/symbolsets.h>
++#include <proto/exec.h>
++#include <libraries/bsdsocket.h>
++#include <bsdsocket/socketbasetags.h>
++#include "aros-sockets.h"
++#include <defines/bsdsocket.h>
++#include <poll.h>
++#include <ifaddrs.h>
++
++#undef socket
++#undef bind
++#undef connect
++#undef listen
++#undef accept
++#undef shutdown
++#undef send
++#undef recv
++#undef sendto
++#undef recvfrom
++#undef setsockopt
++#undef getsockopt
++#undef getsockname
++#undef getpeername
++#undef select
++#undef getaddrinfo
++#undef freeaddrinfo
++#undef gai_strerror
++#undef getnameinfo
++#undef inet_ntop
++#undef inet_pton
++
++struct Library *SocketBase;
++
++AROS_UFH3(static ULONG, error_hook_func,
++    AROS_UFHA(struct Hook *, hook, A0),
++    AROS_UFHA(APTR, obj, A2),
++    AROS_UFHA(struct ErrorHookMsg *, msg, A1))
++{
++    AROS_USERFUNC_INIT
++
++    (void)hook;
++    (void)obj;
++    if (msg->ehm_Action == EHMA_Set_errno)
++        errno = msg->ehm_Code;
++    return 0;
++
++    AROS_USERFUNC_EXIT
++}
++
++static struct Hook error_hook = { { NULL, NULL }, (HOOKFUNC)error_hook_func, NULL, NULL };
++
++static int open_sockets(void)
++{
++    struct TagItem tags[] = {
++        { SBTM_SETVAL(SBTC_ERROR_HOOK), (IPTR)&error_hook },
++        { SBTM_SETVAL(SBTC_CAN_SHARE_LIBRARY_BASES), TRUE },
++        { TAG_DONE, 0 }
++    };
++
++    SocketBase = OpenLibrary((CONST_STRPTR)"bsdsocket.library", 4);
++    if (SocketBase != NULL && SocketBaseTagList(tags) != 0) {
++        CloseLibrary(SocketBase);
++        SocketBase = NULL;
++    }
++    /* without a network stack the program still starts; the calls fail with ENETDOWN */
++    return 1;
++}
++
++static void close_sockets(void)
++{
++    if (SocketBase != NULL)
++        CloseLibrary(SocketBase);
++    SocketBase = NULL;
++}
++
++ADD2INIT(open_sockets, 0);
++ADD2EXIT(close_sockets, 0);
++
++#define NEED(fail) \
++    if (SocketBase == NULL) { \
++        errno = ENETDOWN; \
++        return fail; \
++    }
++
++int socket(int domain, int type, int protocol)
++{
++    NEED(-1)
++#ifdef SOCK_CLOEXEC
++    type &= ~SOCK_CLOEXEC;
++#endif
++    return __socket_WB(SocketBase, domain, type, protocol);
++}
++
++int socketpair(int domain, int type, int protocol, int sv[2])
++{
++    (void)domain;
++    (void)type;
++    (void)protocol;
++    (void)sv;
++    errno = EAFNOSUPPORT;
++    return -1;
++}
++
++int bind(int s, const struct sockaddr *name, socklen_t namelen)
++{
++    NEED(-1)
++    return __bind_WB(SocketBase, s, (struct sockaddr *)name, namelen);
++}
++
++int connect(int s, const struct sockaddr *name, socklen_t namelen)
++{
++    NEED(-1)
++    return __connect_WB(SocketBase, s, (struct sockaddr *)name, namelen);
++}
++
++int listen(int s, int backlog)
++{
++    NEED(-1)
++    return __listen_WB(SocketBase, s, backlog);
++}
++
++int accept(int s, struct sockaddr *addr, socklen_t *addrlen)
++{
++    NEED(-1)
++    return __accept_WB(SocketBase, s, addr, addrlen);
++}
++
++int accept4(int s, struct sockaddr *addr, socklen_t *addrlen, int flags)
++{
++    (void)flags;
++    return accept(s, addr, addrlen);
++}
++
++int shutdown(int s, int how)
++{
++    NEED(-1)
++    return __shutdown_WB(SocketBase, s, how);
++}
++
++int send(int s, const void *msg, int len, int flags)
++{
++    NEED(-1)
++    return __send_WB(SocketBase, s, (APTR)msg, len, flags);
++}
++
++int recv(int s, void *buf, int len, int flags)
++{
++    NEED(-1)
++    return __recv_WB(SocketBase, s, buf, len, flags);
++}
++
++int sendto(int s, const void *msg, int len, int flags, const struct sockaddr *to, socklen_t tolen)
++{
++    NEED(-1)
++    return __sendto_WB(SocketBase, s, (APTR)msg, len, flags, (struct sockaddr *)to, tolen);
++}
++
++int recvfrom(int s, void *buf, int len, int flags, struct sockaddr *from, socklen_t *fromlen)
++{
++    NEED(-1)
++    return __recvfrom_WB(SocketBase, s, buf, len, flags, from, fromlen);
++}
++
++int setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen)
++{
++    NEED(-1)
++    return __setsockopt_WB(SocketBase, s, level, optname, (void *)optval, optlen);
++}
++
++int getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)
++{
++    NEED(-1)
++    return __getsockopt_WB(SocketBase, s, level, optname, optval, optlen);
++}
++
++int getsockname(int s, struct sockaddr *name, socklen_t *namelen)
++{
++    NEED(-1)
++    return __getsockname_WB(SocketBase, s, name, namelen);
++}
++
++int getpeername(int s, struct sockaddr *name, socklen_t *namelen)
++{
++    NEED(-1)
++    return __getpeername_WB(SocketBase, s, name, namelen);
++}
++
++int select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *efds, struct timeval *timeout)
++{
++    NEED(-1)
++    return __WaitSelect_WB(SocketBase, nfds, rfds, wfds, efds, timeout, NULL);
++}
++
++/* Sockets only: AROS has no poll(). */
++int poll(struct pollfd *fds, nfds_t nfds, int timeout)
++{
++    fd_set rfds, wfds;
++    struct timeval tv;
++    int max = -1, n = 0, rc;
++    nfds_t i;
++
++    NEED(-1)
++    FD_ZERO(&rfds);
++    FD_ZERO(&wfds);
++    for (i = 0; i < nfds; i++) {
++        fds[i].revents = 0;
++        if (fds[i].fd < 0 || fds[i].fd >= FD_SETSIZE) {
++            fds[i].revents = POLLNVAL;
++            n++;
++            continue;
++        }
++        if (fds[i].events & (POLLIN | POLLPRI))
++            FD_SET(fds[i].fd, &rfds);
++        if (fds[i].events & POLLOUT)
++            FD_SET(fds[i].fd, &wfds);
++        if (fds[i].fd > max)
++            max = fds[i].fd;
++    }
++    if (n)
++        return n;
++    if (timeout >= 0) {
++        tv.tv_sec = timeout / 1000;
++        tv.tv_usec = (timeout % 1000) * 1000;
++    }
++    rc = __WaitSelect_WB(SocketBase, max + 1, &rfds, &wfds, NULL, timeout >= 0 ? &tv : NULL, NULL);
++    if (rc < 0) {
++        if (errno != EBADF)
++            return -1;
++        /* one of them is not an open socket: say which */
++        for (i = 0; i < nfds; i++) {
++            int type;
++            socklen_t len = sizeof(type);
++
++            if (__getsockopt_WB(SocketBase, fds[i].fd, SOL_SOCKET, SO_TYPE, &type, &len) < 0) {
++                fds[i].revents = POLLNVAL;
++                n++;
++            }
++        }
++        return n ? n : -1;
++    }
++    for (i = 0; i < nfds; i++) {
++        if (FD_ISSET(fds[i].fd, &rfds))
++            fds[i].revents |= POLLIN;
++        if (FD_ISSET(fds[i].fd, &wfds))
++            fds[i].revents |= POLLOUT;
++        n += fds[i].revents != 0;
++    }
++    return n;
++}
++
++int getaddrinfo(const char *host, const char *serv, const struct addrinfo *hints, struct addrinfo **res)
++{
++    NEED(EAI_FAIL)
++    return __getaddrinfo_WB(SocketBase, host, serv, hints, res);
++}
++
++void freeaddrinfo(struct addrinfo *res)
++{
++    if (SocketBase != NULL && res != NULL)
++        __freeaddrinfo_WB(SocketBase, res);
++}
++
++const char *gai_strerror(int code)
++{
++    if (SocketBase == NULL)
++        return "no network stack";
++    return (const char *)__gai_strerror_WB(SocketBase, code);
++}
++
++int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
++                char *serv, socklen_t servlen, int flags)
++{
++    NEED(EAI_FAIL)
++    return __getnameinfo_WB(SocketBase, (struct sockaddr *)sa, salen, host, hostlen, serv, servlen, flags);
++}
++
++const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
++{
++    NEED(NULL)
++    return (const char *)__inet_ntop_WB(SocketBase, af, (void *)src, dst, size);
++}
++
++int inet_pton(int af, const char *src, void *dst)
++{
++    NEED(-1)
++    return __inet_pton_WB(SocketBase, af, src, dst);
++}
++
++int getifaddrs(struct ifaddrs **ifap)
++{
++    *ifap = NULL;
++    errno = ENOSYS;
++    return -1;
++}
++
++void freeifaddrs(struct ifaddrs *ifa)
++{
++    (void)ifa;
++}
+diff --git a/aros/include/aros-compat.h b/aros/include/aros-compat.h
+new file mode 100644
+index 0000000..239f828
+--- /dev/null
++++ b/aros/include/aros-compat.h
+@@ -0,0 +1,17 @@
++/* What POSIX programs expect from the C library and AROS's does not have. Meant to be force-included. */
++#ifndef AROS_COMPAT_H
++#define AROS_COMPAT_H
++
++#include <time.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++time_t timegm(struct tm *tm);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/aros-sockets.h b/aros/include/aros-sockets.h
+new file mode 100644
+index 0000000..4aed360
+--- /dev/null
++++ b/aros/include/aros-sockets.h
+@@ -0,0 +1,47 @@
++/*
++ * The socket calls as real functions: see aros-sockets.c.
++ * Sources that use sockets are compiled with BSDSOCKET_NOLIBDEFINES, which leaves the SDK's prototypes
++ * and no macros; the headers beside this one bring the prototypes in where POSIX programs expect them.
++ */
++#ifndef AROS_SOCKETS_H
++#define AROS_SOCKETS_H
++
++#include <sys/types.h>
++#include <sys/time.h>
++#include <sys/select.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
++#include <exec/types.h>
++#include <sys/cdefs.h>
++#include <aros/libcall.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* the SDK's prototypes have no linkage specification of their own */
++#include <proto/bsdsocket.h>
++#undef select
++#undef inet_ntoa
++
++struct addrinfo;
++
++int accept4(int s, struct sockaddr *addr, socklen_t *addrlen, int flags);
++int socketpair(int domain, int type, int protocol, int sv[2]);
++int getaddrinfo(const char *host, const char *serv, const struct addrinfo *hints, struct addrinfo **res);
++void freeaddrinfo(struct addrinfo *res);
++const char *gai_strerror(int code);
++int getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
++                char *serv, socklen_t servlen, int flags);
++const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
++int inet_pton(int af, const char *src, void *dst);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* AROS_SOCKETS_H */
++
++/* <clib/bsdsocket_protos.h> defines these two whatever is asked */
++#undef select
++#undef inet_ntoa
+diff --git a/aros/include/arpa/inet.h b/aros/include/arpa/inet.h
+new file mode 100644
+index 0000000..1802580
+--- /dev/null
++++ b/aros/include/arpa/inet.h
+@@ -0,0 +1,7 @@
++#ifndef AROS_ARPA_INET_H
++#define AROS_ARPA_INET_H
++#include <pthread.h>
++#include <sys/socket.h>
++#include_next <arpa/inet.h>
++#include <aros-sockets.h>
++#endif
+diff --git a/aros/include/ifaddrs.h b/aros/include/ifaddrs.h
+new file mode 100644
+index 0000000..0bda8b5
+--- /dev/null
++++ b/aros/include/ifaddrs.h
+@@ -0,0 +1,26 @@
++/* AROS has no getifaddrs(): this one reports no interface. */
++#ifndef AROS_IFADDRS_H
++#define AROS_IFADDRS_H
++
++#include <sys/socket.h>
++
++struct ifaddrs {
++    struct ifaddrs  *ifa_next;
++    char            *ifa_name;
++    unsigned int     ifa_flags;
++    struct sockaddr *ifa_addr;
++    struct sockaddr *ifa_netmask;
++    struct sockaddr *ifa_dstaddr;
++    void            *ifa_data;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int getifaddrs(struct ifaddrs **ifap);
++void freeifaddrs(struct ifaddrs *ifa);
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/netdb.h b/aros/include/netdb.h
+new file mode 100644
+index 0000000..9dfa20d
+--- /dev/null
++++ b/aros/include/netdb.h
+@@ -0,0 +1,7 @@
++#ifndef AROS_NETDB_H
++#define AROS_NETDB_H
++#include <pthread.h>
++#include <sys/socket.h>
++#include_next <netdb.h>
++#include <aros-sockets.h>
++#endif
+diff --git a/aros/include/poll.h b/aros/include/poll.h
+new file mode 100644
+index 0000000..677b482
+--- /dev/null
++++ b/aros/include/poll.h
+@@ -0,0 +1,28 @@
++/* poll() for sockets only: see aros-sockets.c. AROS has no poll(). */
++#ifndef AROS_POLL_H
++#define AROS_POLL_H
++
++#define POLLIN   0x0001
++#define POLLPRI  0x0002
++#define POLLOUT  0x0004
++#define POLLERR  0x0008
++#define POLLHUP  0x0010
++#define POLLNVAL 0x0020
++
++typedef unsigned int nfds_t;
++
++struct pollfd {
++    int   fd;
++    short events;
++    short revents;
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++int poll(struct pollfd *fds, nfds_t nfds, int timeout);
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/aros/include/sys/socket.h b/aros/include/sys/socket.h
+new file mode 100644
+index 0000000..6011dc9
+--- /dev/null
++++ b/aros/include/sys/socket.h
+@@ -0,0 +1,7 @@
++#ifndef AROS_SYS_SOCKET_H
++#define AROS_SYS_SOCKET_H
++/* <pthread.h> first: seen after the bsdsocket prototypes it wraps connect(), send() ... in macros. */
++#include <pthread.h>
++#include_next <sys/socket.h>
++#include <aros-sockets.h>
++#endif
+diff --git a/common/CMakeLists.txt b/common/CMakeLists.txt
+index c454f6b..eae1db2 100644
+--- a/common/CMakeLists.txt
++++ b/common/CMakeLists.txt
+@@ -145,6 +145,11 @@ if (LLAMA_SUBPROCESS)
+     target_compile_definitions(${TARGET} PUBLIC LLAMA_SUBPROCESS)
+ endif()
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # exec/types.h has a TEXT typedef, chat-auto-parser.h an enumerator of that name
++    target_compile_definitions(${TARGET} PUBLIC __typedef_TEXT)
++endif()
++
+ if (BUILD_SHARED_LIBS)
+     set_target_properties(${TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ 
+diff --git a/common/common.cpp b/common/common.cpp
+index 9ea6b51..6444e3d 100644
+--- a/common/common.cpp
++++ b/common/common.cpp
+@@ -63,6 +63,12 @@
+ #include <sys/systemcfg.h>
+ #endif
+ 
++#if defined(__AROS__)
++#include <proto/exec.h>
++#include <proto/processor.h>
++#include <resources/processor.h>
++#endif
++
+ #if defined(_MSC_VER)
+ #pragma warning(disable: 4244 4267) // possible loss of data
+ #endif
+@@ -79,8 +85,65 @@ common_time_meas::~common_time_meas() {
+ // CPU utils
+ //
+ 
++#if defined(__AROS__)
++APTR ProcessorBase = nullptr;
++
++// the CPUs exec schedules on
++static int32_t common_aros_cpu_count() {
++    IPTR count = 1;
++    struct TagItem tags[] = {
++        { GCIT_NumberOfProcessors, (IPTR) &count },
++        { TAG_DONE,                0             }
++    };
++
++    if (!ProcessorBase) {
++        ProcessorBase = OpenResource(PROCESSORNAME);
++    }
++    if (!ProcessorBase) {
++        return 1;
++    }
++    GetCPUInfo(tags);
++    return (int32_t) std::clamp<IPTR>(count, 1, GGML_MAX_N_THREADS);
++}
++
++// Defaults only: -t, --cpu-mask and --cpu-strict given on the command line are kept.
++// One thread per CPU, each on a CPU of its own; LLAMACPP_AROS_FORCE_SMP=0: one thread,
++// LLAMACPP_AROS_STRICT_AFFINITY=0: threads on any CPU.
++int32_t common_aros_default_threads() {
++    const char * force_smp = getenv("LLAMACPP_AROS_FORCE_SMP");
++
++    return force_smp != nullptr && force_smp[0] == '0' ? 1 : common_aros_cpu_count();
++}
++
++bool common_aros_default_strict() {
++    const char * strict_env = getenv("LLAMACPP_AROS_STRICT_AFFINITY");
++
++    return !(strict_env != nullptr && strict_env[0] == '0');
++}
++
++// With strict placement and no CPU mask given: all CPUs. Returns whether the mask names any CPU.
++bool common_aros_default_mask(bool * cpumask, bool strict_cpu) {
++    const int n_cpus = common_aros_cpu_count();
++
++    for (int i = 0; i < GGML_MAX_N_THREADS; i++) {
++        if (cpumask[i]) {
++            return true;
++        }
++    }
++    if (!strict_cpu) {
++        return false;
++    }
++    for (int i = 0; i < n_cpus; i++) {
++        cpumask[i] = true;
++    }
++    return true;
++}
++#endif
++
+ int32_t common_cpu_get_num_physical_cores() {
+-#if defined(_AIX)
++#if defined(__AROS__)
++    return common_aros_cpu_count();
++#elif defined(_AIX)
+     int32_t logical_cpus = _system_configuration.ncpus;
+     int32_t smt_threads = _system_configuration.smt_threads;
+     if (smt_threads > 0) {
+@@ -204,7 +267,9 @@ static int cpu_count_math_cpus(int n_cpu) {
+  * Returns number of CPUs on system that are useful for math.
+  */
+ int32_t common_cpu_get_num_math() {
+-#if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
++#if defined(__AROS__)
++    return common_aros_default_threads();
++#elif defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
+     int n_cpu = sysconf(_SC_NPROCESSORS_ONLN);
+     if (n_cpu < 1) {
+         return common_cpu_get_num_physical_cores();
+@@ -274,6 +339,17 @@ bool set_process_priority(enum ggml_sched_priority prio) {
+     return true;
+ }
+ 
++#elif defined(__AROS__)
++
++bool set_process_priority(enum ggml_sched_priority prio) {
++    if (prio == GGML_SCHED_PRIO_NORMAL) {
++        return true;
++    }
++
++    COM_WRN("process priority %d not set: no setpriority()\n", prio);
++    return false;
++}
++
+ #else // MacOS and POSIX
+ #include <sys/types.h>
+ #include <sys/resource.h>
+@@ -324,6 +400,12 @@ void postprocess_cpu_params(common_cpu_params & cpuparams, const common_cpu_para
+         }
+     }
+ 
++#if defined(__AROS__)
++    if (common_aros_default_mask(cpuparams.cpumask, cpuparams.strict_cpu)) {
++        cpuparams.mask_valid = true;
++    }
++#endif
++
+     if (n_set && n_set < cpuparams.n_threads) {
+         // Not enough set bits, may experience performance issues.
+         COM_WRN("Not enough set bits in CPU mask (%d) to satisfy requested thread count: %d\n", n_set, cpuparams.n_threads);
+@@ -982,7 +1064,10 @@ std::filesystem::path fs_get_cache_directory() {
+     if (!cache_directory.empty()) {
+         return cache_directory;
+     }
+-#if defined(_WIN32)
++#if defined(__AROS__)
++    // not cache_directory / "llama.cpp": a "/" after the ":" would name the parent directory
++    return "PROGDIR:llama.cpp";
++#elif defined(_WIN32)
+     cache_directory = common_get_env("LOCALAPPDATA");
+     if (cache_directory.empty()) {
+         throw std::runtime_error("Failed to find %LOCALAPPDATA% directory");
+@@ -1000,7 +1085,9 @@ std::filesystem::path fs_get_cache_directory() {
+ 
+ std::filesystem::path fs_get_config_directory() {
+     std::filesystem::path config_directory;
+-#if defined(_WIN32)
++#if defined(__AROS__)
++    return "PROGDIR:llama.cpp";
++#elif defined(_WIN32)
+     config_directory = common_get_env("APPDATA");
+     if (config_directory.empty()) {
+         throw std::runtime_error("Failed to find %APPDATA% directory");
+diff --git a/common/common.h b/common/common.h
+index e5f4fb2..6167854 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -70,12 +70,22 @@ struct common_control_vector_load_info;
+ // CPU utils
+ //
+ 
++#ifdef __AROS__
++int32_t common_aros_default_threads();
++bool common_aros_default_strict();
++bool common_aros_default_mask(bool * cpumask, bool strict_cpu);
++#endif
++
+ struct common_cpu_params {
+     int      n_threads                   = -1;
+     bool     cpumask[GGML_MAX_N_THREADS] = {false}; // CPU affinity mask.
+     bool     mask_valid                  = false;   // Default: any CPU
+     enum ggml_sched_priority  priority   = GGML_SCHED_PRIO_NORMAL;  // Scheduling prio : (0 - normal, 1 - medium, 2 - high, 3 - realtime)
++#ifdef __AROS__
++    bool     strict_cpu                  = common_aros_default_strict(); // Use strict CPU placement
++#else
+     bool     strict_cpu                  = false;   // Use strict CPU placement
++#endif
+     uint32_t poll                        = 50;      // Polling (busywait) level (0 - no polling, 100 - mostly polling)
+ };
+ 
+diff --git a/common/console.cpp b/common/console.cpp
+index 54fea81..fdad39c 100644
+--- a/common/console.cpp
++++ b/common/console.cpp
+@@ -130,6 +130,12 @@ namespace console {
+         }
+ #else
+         // POSIX-specific console initialization
++#if defined(__AROS__)
++        /* AROS console.device: tcsetattr only handles ICANON (raw mode),
++           ECHO suppression is not implemented, and /dev/tty doesn't exist.
++           Force simple_io to use std::getline which works with line-mode console. */
++        simple_io = true;
++#endif
+         if (!simple_io) {
+             struct termios new_termios;
+             tcgetattr(STDIN_FILENO, &initial_state);
+diff --git a/common/download.cpp b/common/download.cpp
+index 4dabaed..27b2055 100644
+--- a/common/download.cpp
++++ b/common/download.cpp
+@@ -31,6 +31,8 @@
+ #   endif
+ #elif defined(_AIX)
+ #include <sys/limits.h>
++#elif defined(__AROS__)
++#include <limits.h>
+ #else
+ #include <sys/syslimits.h>
+ #endif
+@@ -188,6 +190,21 @@ public:
+     ProgressBar & operator=(const ProgressBar &) = delete;
+ };
+ 
++#if defined(__AROS__) && !defined(LLAMA_AROS_SOCKETS)
++static int common_download_file_single_online(const std::string & url,
++                                              const std::string &,
++                                              const common_download_opts &,
++                                              bool,
++                                              const std::string &,
++                                              const std::string &) {
++    LOG_ERR("%s: downloads are not supported on AROS: %s\n", __func__, url.c_str());
++    return -1;
++}
++
++std::pair<long, std::vector<char>> common_remote_get_content(const std::string & url, const common_remote_params &) {
++    throw std::runtime_error("error: remote content is not supported on AROS: " + url);
++}
++#else
+ static bool common_pull_file(httplib::Client & cli,
+                              const std::string & resolve_path,
+                              const std::string & path_tmp,
+@@ -527,6 +544,7 @@ std::pair<long, std::vector<char>> common_remote_get_content(const std::string
+         return { res->status, std::move(buf) };
+     }
+ }
++#endif // __AROS__ without sockets
+ 
+ int common_download_file_single(const std::string & url,
+                                 const std::string & path,
+@@ -899,7 +917,15 @@ common_download_hf_plan common_download_get_hf_plan(const common_params_model &
+ void common_download_run_tasks(const std::vector<common_download_task> & tasks) {
+     std::vector<std::future<int>> futures;
+     for (const auto & task : tasks) {
+-        futures.push_back(std::async(std::launch::async,
++#if defined(__AROS__)
++        // One download at a time, each run when its result is asked for, on the asking thread: an OpenSSL built
++        // without thread support has locks that do nothing, and threads that end beside each other have failed
++        // in the C++ runtime's destruction of their thread_local objects.
++        const auto policy = std::launch::deferred;
++#else
++        const auto policy = std::launch::async;
++#endif
++        futures.push_back(std::async(policy,
+             [&task]() {
+                 return common_download_file_single(task.url, task.local_path, task.opts, task.is_hf, task.lock_path, task.alt_path);
+             }
+diff --git a/common/hf-cache.cpp b/common/hf-cache.cpp
+index 4c65eff..bf70cdb 100644
+--- a/common/hf-cache.cpp
++++ b/common/hf-cache.cpp
+@@ -183,6 +183,10 @@ static bool is_valid_subpath(const fs::path & path, const fs::path & subpath) {
+ 
+ static common_json api_get(const std::string & url,
+                            const std::string & token) {
++#if defined(__AROS__) && !defined(LLAMA_AROS_SOCKETS)
++    GGML_UNUSED(token);
++    throw std::runtime_error("the Hugging Face API is not supported on AROS: " + url);
++#else
+     auto [cli, parts] = common_http_client(url);
+ 
+     httplib::Headers headers = {
+@@ -210,6 +214,7 @@ static common_json api_get(const std::string & url,
+     } else {
+         throw std::runtime_error("HTTPLIB failed: " + httplib::to_string(res.error()));
+     }
++#endif
+ }
+ 
+ static std::string get_repo_commit(const std::string & repo_id,
+diff --git a/common/http.h b/common/http.h
+index d8cfde2..588f335 100644
+--- a/common/http.h
++++ b/common/http.h
+@@ -2,7 +2,14 @@
+ 
+ #include "log.h"
+ 
++// AROS: cpp-httplib needs the socket functions of aros/aros-sockets.c, which only the server is built with
++#if !defined(__AROS__) || defined(LLAMA_AROS_SOCKETS)
+ #include <cpp-httplib/httplib.h>
++#else
++#include <cstring>
++#include <iostream>
++#include <string>
++#endif
+ 
+ #ifdef _WIN32
+ #include <winsock2.h>
+@@ -231,6 +238,7 @@ static bool common_http_proxy_bypass(const std::string & no_proxy, const std::st
+     return false;
+ }
+ 
++#if !defined(__AROS__) || defined(LLAMA_AROS_SOCKETS)
+ static std::pair<httplib::Client, common_http_url> common_http_client(const std::string & url) {
+     common_http_url parts = common_http_parse_url(url);
+ 
+@@ -286,11 +294,13 @@ static std::pair<httplib::Client, common_http_url> common_http_client(const std:
+ 
+     return { std::move(cli), std::move(parts) };
+ }
++#endif
+ 
+ static std::string common_http_show_masked_url(const common_http_url & parts) {
+     return parts.scheme + "://" + (parts.user.empty() ? "" : "****:****@") + common_http_format_host(parts.host) + parts.path;
+ }
+ 
++#if !defined(__AROS__) || defined(LLAMA_AROS_SOCKETS)
+ static int common_http_get_free_port() {
+ #ifdef _WIN32
+     WSADATA wsaData;
+@@ -350,3 +360,4 @@ static int common_http_get_free_port() {
+ 
+     return port;
+ }
++#endif
+diff --git a/ggml/src/ggml-backend-dl.cpp b/ggml/src/ggml-backend-dl.cpp
+index a65cf00..45ed871 100644
+--- a/ggml/src/ggml-backend-dl.cpp
++++ b/ggml/src/ggml-backend-dl.cpp
+@@ -29,6 +29,21 @@ const char * dl_error() {
+     return "";
+ }
+ 
++#elif defined(__AROS__)
++
++// backends are linked statically
++dl_handle * dl_load_library(const fs::path &) {
++    return nullptr;
++}
++
++void * dl_get_sym(dl_handle *, const char *) {
++    return nullptr;
++}
++
++const char * dl_error() {
++    return "dynamic loading is not supported";
++}
++
+ #else
+ 
+ dl_handle * dl_load_library(const fs::path & path) {
+diff --git a/ggml/src/ggml-backend-dl.h b/ggml/src/ggml-backend-dl.h
+index f74b7c9..a01cc3d 100644
+--- a/ggml/src/ggml-backend-dl.h
++++ b/ggml/src/ggml-backend-dl.h
+@@ -7,6 +7,8 @@
+ #   endif
+ #   include <windows.h>
+ #   include <winevt.h>
++#elif defined(__AROS__)
++#    include <unistd.h>
+ #else
+ #    include <dlfcn.h>
+ #    include <unistd.h>
+@@ -31,7 +33,11 @@ using dl_handle = void;
+ 
+ struct dl_handle_deleter {
+     void operator()(void * handle) {
++#ifdef __AROS__
++        (void) handle;
++#else
+         dlclose(handle);
++#endif
+     }
+ };
+ 
+diff --git a/ggml/src/ggml-backend-reg.cpp b/ggml/src/ggml-backend-reg.cpp
+index 680463c..ee40bfc 100644
+--- a/ggml/src/ggml-backend-reg.cpp
++++ b/ggml/src/ggml-backend-reg.cpp
+@@ -20,6 +20,8 @@
+ #elif defined(__APPLE__)
+ #    include <mach-o/dyld.h>
+ #    include <dlfcn.h>
++#elif defined(__AROS__)
++#    include <unistd.h>
+ #else
+ #    include <dlfcn.h>
+ #    include <unistd.h>
+@@ -576,6 +578,11 @@ void ggml_backend_load_all() {
+ }
+ 
+ void ggml_backend_load_all_from_path(const char * dir_path) {
++#ifdef __AROS__
++    // backends are linked statically
++    GGML_UNUSED(dir_path);
++    return;
++#endif
+ #ifdef NDEBUG
+     bool silent = true;
+ #else
+diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
+index 172789b..ba0148f 100644
+--- a/ggml/src/ggml-cpu/CMakeLists.txt
++++ b/ggml/src/ggml-cpu/CMakeLists.txt
+@@ -81,6 +81,13 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+         target_link_libraries(${GGML_CPU_NAME} PRIVATE ${GGML_OPENMP_TARGET_C} ${GGML_OPENMP_TARGET_CXX})
+     endif()
+ 
++    if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++        # the worker processes
++        list(APPEND GGML_CPU_SOURCES
++                    ggml-cpu/aros-workers.c
++                    ggml-cpu/aros-workers.h)
++    endif()
++
+     if (GGML_LLAMAFILE)
+         target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_LLAMAFILE)
+ 
+diff --git a/ggml/src/ggml-cpu/aros-workers.c b/ggml/src/ggml-cpu/aros-workers.c
+new file mode 100644
+index 0000000..e0a28bf
+--- /dev/null
++++ b/ggml/src/ggml-cpu/aros-workers.c
+@@ -0,0 +1,198 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++*/
++
++/* Worker processes: see "aros-workers.h". A worker owns a message port; a wake and the stop request are
++   messages, and the worker's replies are how its creator learns that it is ready and that it has ended. */
++#include <aros/config.h>
++#include <proto/exec.h>
++#include <proto/dos.h>
++#include <dos/dostags.h>
++#include <exec/memory.h>
++#if defined(__AROSEXEC_SMP__)
++#define __KERNEL_NOLIBBASE__
++#include <proto/kernel.h>
++#include <proto/task.h>
++#include <resources/task.h>
++#endif
++
++#include <stdatomic.h>
++
++#include "aros-workers.h"
++
++struct aros_worker {
++    struct MsgPort *port;   /* the worker's own, NULL when it could not make one */
++    struct Message  wake;
++    atomic_flag     queued; /* wake is in the port: it must not be put there a second time */
++    struct Message  ctl;    /* replied when the port is made, sent to stop, replied as the worker's last access */
++    void          (*run)(void *);
++    void           *arg;
++};
++
++#if defined(__AROSEXEC_SMP__)
++/* A kernel CPU mask of the named processors, TASKAFFINITY_ANY when none is named, NULL without memory. */
++static APTR cpu_mask(const unsigned char *cpus, int ncpus)
++{
++    APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
++    APTR mask;
++    int count, i, found = 0;
++
++    if (KernelBase == NULL || cpus == NULL)
++        return (APTR)TASKAFFINITY_ANY;
++    count = (int)KrnGetCPUCount();
++    if (count > ncpus)
++        count = ncpus;
++    for (i = 0; i < count; i++)
++        found += cpus[i] != 0;
++    if (found == 0)
++        return (APTR)TASKAFFINITY_ANY;
++    if ((mask = KrnAllocCPUMask()) == NULL)
++        return NULL;
++    KrnClearCPUMask(mask);
++    for (i = 0; i < count; i++)
++        if (cpus[i])
++            KrnGetCPUMask(i, mask);
++    return mask;
++}
++
++static void free_cpu_mask(APTR mask)
++{
++    if (mask != NULL && (IPTR)mask != TASKAFFINITY_ANY) {
++        APTR KernelBase = OpenResource((CONST_STRPTR)"kernel.resource");
++
++        KrnFreeCPUMask(mask);
++    }
++}
++#endif
++
++static void worker_entry(void)
++{
++    struct aros_worker *w = FindTask(NULL)->tc_UserData;
++    struct MsgPort *port = CreateMsgPort();
++    struct Message *m;
++
++    w->port = port;
++    ReplyMsg(&w->ctl);
++    if (port == NULL)
++        return;
++    for (;;) {
++        WaitPort(port);
++        m = GetMsg(port);
++        if (m == &w->ctl)
++            break;
++        atomic_flag_clear(&w->queued);
++        w->run(w->arg);
++    }
++    DeleteMsgPort(port);
++    ReplyMsg(&w->ctl);
++}
++
++void *aros_worker_reply_new(void)
++{
++    return CreateMsgPort();
++}
++
++void aros_worker_reply_free(void *reply)
++{
++    DeleteMsgPort(reply);
++}
++
++struct aros_worker *aros_worker_start(const char *name, unsigned long stack,
++                                      const unsigned char *cpus, int ncpus,
++                                      void (*run)(void *), void *arg, void *reply)
++{
++    struct aros_worker *w;
++    struct Process *proc;
++#if defined(__AROSEXEC_SMP__)
++    APTR affinity = cpu_mask(cpus, ncpus);
++
++    if (affinity == NULL)
++        return NULL;
++#else
++    (void)cpus;
++    (void)ncpus;
++#endif
++
++    w = AllocMem(sizeof(*w), MEMF_PUBLIC | MEMF_CLEAR);
++    if (w == NULL)
++        goto fail;
++    w->wake.mn_Length = sizeof(struct Message);
++    w->ctl.mn_Length = sizeof(struct Message);
++    w->ctl.mn_ReplyPort = reply;
++    atomic_flag_clear(&w->queued);
++    w->run = run;
++    w->arg = arg;
++
++    /* a process, not a task: run() may use the C library and DOS */
++    {
++        struct TagItem tags[] = {
++            { NP_Entry,       (IPTR)worker_entry },
++            { NP_Name,        (IPTR)name },
++            { NP_StackSize,   stack },
++            { NP_UserData,    (IPTR)w },
++#if defined(__AROSEXEC_SMP__)
++            { NP_Affinity,    (IPTR)affinity }, /* exec owns the mask from here on */
++#endif
++            { NP_Output,      (IPTR)Output() },
++            { NP_CloseOutput, FALSE },
++            { NP_Error,       (IPTR)ErrorOutput() },
++            { NP_CloseError,  FALSE },
++            { TAG_DONE,       0 }
++        };
++
++        proc = CreateNewProc(tags);
++    }
++    if (proc == NULL)
++        goto fail;
++
++    while (GetMsg(reply) != &w->ctl)
++        WaitPort(reply);
++    if (w->port == NULL) {
++        FreeMem(w, sizeof(*w));
++        return NULL;
++    }
++    return w;
++
++fail:
++#if defined(__AROSEXEC_SMP__)
++    free_cpu_mask(affinity);
++#endif
++    if (w != NULL)
++        FreeMem(w, sizeof(*w));
++    return NULL;
++}
++
++void aros_worker_wake(struct aros_worker *w)
++{
++    if (!atomic_flag_test_and_set(&w->queued))
++        PutMsg(w->port, &w->wake);
++}
++
++void aros_worker_stop(struct aros_worker *w)
++{
++    struct MsgPort *reply = w->ctl.mn_ReplyPort;
++
++    PutMsg(w->port, &w->ctl);
++    while (GetMsg(reply) != &w->ctl)
++        WaitPort(reply);
++    FreeMem(w, sizeof(*w));
++}
++
++int aros_task_set_cpus(const unsigned char *cpus, int ncpus)
++{
++#if defined(__AROSEXEC_SMP__)
++    struct Library *TaskResBase = (struct Library *)OpenResource((CONST_STRPTR)"task.resource");
++    APTR affinity = cpu_mask(cpus, ncpus);
++    BOOL ok;
++
++    if (TaskResBase == NULL || affinity == NULL)
++        return 0;
++    ok = SetTaskAffinity(NULL, affinity); /* copies the mask */
++    free_cpu_mask(affinity);
++    return ok ? 1 : 0;
++#else
++    (void)cpus;
++    (void)ncpus;
++    return 1;
++#endif
++}
+diff --git a/ggml/src/ggml-cpu/aros-workers.h b/ggml/src/ggml-cpu/aros-workers.h
+new file mode 100644
+index 0000000..58a5ed4
+--- /dev/null
++++ b/ggml/src/ggml-cpu/aros-workers.h
+@@ -0,0 +1,42 @@
++/*
++    Copyright (C) 2026, The AROS Development Team. All rights reserved.
++*/
++
++/* Worker processes for programs that compute on several processors. */
++#ifndef AROS_WORKERS_H
++#define AROS_WORKERS_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++struct aros_worker;
++
++/* A port of the calling task's for the replies of the workers it starts; NULL: no memory or signal. Freed when
++   every worker that uses it has been stopped. */
++void *aros_worker_reply_new(void);
++void aros_worker_reply_free(void *reply);
++
++/* Starts a process that calls run(arg) once for every wake, and returns when it is ready to be woken.
++   cpus[i] != 0 for i < ncpus names the processors it may run on; NULL or no processor of the system named:
++   any. Ignored on a system without SMP. reply: from aros_worker_reply_new() by the same task.
++   NULL: the process could not be started. */
++struct aros_worker *aros_worker_start(const char *name, unsigned long stack,
++                                      const unsigned char *cpus, int ncpus,
++                                      void (*run)(void *), void *arg, void *reply);
++
++/* run(arg) is called once more. Wakes that arrive before the worker has taken the previous one are one wake. */
++void aros_worker_wake(struct aros_worker *w);
++
++/* Returns when the worker has finished the call it is in and has ended. w is gone. Allocates nothing, so it
++   cannot fail; called by the task that owns the worker's reply port. */
++void aros_worker_stop(struct aros_worker *w);
++
++/* The processors the calling task may run on, as for aros_worker_start. 0: failed. */
++int aros_task_set_cpus(const unsigned char *cpus, int ncpus);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 56943f0..a9624fc 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -101,6 +101,12 @@ struct ggml_riscv_arch_features_type {
+ } ggml_riscv_arch_features = { 0 };
+ #endif
+ 
++#if defined(__AROS__)
++#include <proto/exec.h>
++#include <exec/semaphores.h>
++#include "aros-workers.h"
++#endif
++
+ #if defined(_WIN32)
+ 
+ #define WIN32_LEAN_AND_MEAN
+@@ -204,8 +210,6 @@ typedef void * thread_ret_t;
+ 
+ #endif
+ 
+-typedef pthread_t ggml_thread_t;
+-
+ #define GGML_THREADPOOL_N_THREADS_MASK (0xffffU)
+ #define GGML_THREADPOOL_N_THREADS_BITS (16)
+ 
+@@ -432,9 +436,38 @@ const struct ggml_type_traits_cpu * ggml_get_type_traits_cpu(enum ggml_type type
+ // Threading defs
+ //
+ 
+-typedef pthread_t          ggml_thread_t;
++// AROS: the workers are processes of aros-workers.c, woken through message ports.
++#if defined(__AROS__)
++typedef struct aros_worker * ggml_thread_t;
+ 
+-#if defined(_WIN32)
++typedef struct SignalSemaphore ggml_mutex_t;
++typedef int                    ggml_cond_t;
++
++#define ggml_mutex_init(m)          InitSemaphore(m)
++#define ggml_mutex_destroy(m)       UNUSED(m)
++#define ggml_mutex_lock(m)          ObtainSemaphore(m)
++#define ggml_mutex_unlock(m)        ReleaseSemaphore(m)
++#define ggml_mutex_lock_shared(m)   ObtainSemaphoreShared(m)
++#define ggml_mutex_unlock_shared(m) ReleaseSemaphore(m)
++
++#define ggml_lock_init(x)    UNUSED(x)
++#define ggml_lock_destroy(x) UNUSED(x)
++#if defined(__x86_64__) || (defined(_MSC_VER) && defined(_M_AMD64))
++#define ggml_lock_lock(x)    _mm_pause()
++#else
++#define ggml_lock_lock(x)    UNUSED(x)
++#endif
++#define ggml_lock_unlock(x)  UNUSED(x)
++
++#define GGML_LOCK_INITIALIZER 0
++#define ggml_cond_init(c)      do { *(c) = 0; } while (0)
++#define ggml_cond_destroy(c)   UNUSED(c)
++#define ggml_cond_wait(c, m)   do { UNUSED(c); UNUSED(m); } while (0)
++#define ggml_cond_broadcast(c) UNUSED(c)
++
++#elif defined(_WIN32)
++
++typedef pthread_t          ggml_thread_t;
+ 
+ typedef CONDITION_VARIABLE ggml_cond_t;
+ typedef SRWLOCK            ggml_mutex_t;
+@@ -456,6 +489,7 @@ typedef SRWLOCK            ggml_mutex_t;
+ 
+ #else
+ 
++typedef pthread_t          ggml_thread_t;
+ typedef pthread_cond_t     ggml_cond_t;
+ typedef pthread_mutex_t    ggml_mutex_t;
+ 
+@@ -511,6 +545,9 @@ struct ggml_threadpool {
+     uint32_t     poll;        // Polling level (0 - no polling)
+ 
+     enum ggml_status ec;
++#if defined(__AROS__)
++    void *       aros_reply;  // the workers reply here: their start and their end
++#endif
+ };
+ 
+ // Per-thread state
+@@ -606,9 +643,21 @@ void ggml_barrier(struct ggml_threadpool * tp) {
+     }
+ 
+     // wait for other threads
++#if defined(__AROS__)
++    {
++        uint32_t spin = 0;
++        while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
++            ggml_thread_cpu_relax();
++            if ((++spin & 1023) == 0) {
++                sched_yield(); // workers may share a CPU
++            }
++        }
++    }
++#else
+     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
+         ggml_thread_cpu_relax();
+     }
++#endif
+ 
+     // exit barrier (full seq-cst fence)
+     // TSAN doesn't support standalone fence yet, we use a dummy read-modify-write instead
+@@ -2851,6 +2900,18 @@ static bool ggml_thread_apply_priority(int32_t prio) {
+     return true;
+ }
+ 
++#elif defined(__AROS__)
++
++// The calling task's CPUs (the workers get theirs when they are started).
++static bool ggml_thread_apply_affinity(const bool * mask) {
++    return aros_task_set_cpus((const unsigned char *) mask, GGML_MAX_N_THREADS) != 0;
++}
++
++static bool ggml_thread_apply_priority(int32_t prio) {
++    UNUSED(prio);
++    return true;
++}
++
+ #else // unsupported platforms
+ 
+ static bool ggml_thread_apply_affinity(const bool * mask) {
+@@ -2907,6 +2968,16 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+     threadpool->stop = true;
+     threadpool->pause = false;
+ 
++#if defined(__AROS__)
++    ggml_mutex_unlock(&threadpool->mutex);
++
++    for (int j = 1; j < n_threads; j++) {
++        aros_worker_stop(workers[j].thrd);
++    }
++    if (threadpool->aros_reply != NULL) {
++        aros_worker_reply_free(threadpool->aros_reply);
++    }
++#else
+     ggml_cond_broadcast(&threadpool->cond);
+     ggml_mutex_unlock(&threadpool->mutex);
+ 
+@@ -2915,6 +2986,7 @@ void ggml_threadpool_free(struct ggml_threadpool* threadpool) {
+         GGML_ASSERT(rc == GGML_EXIT_SUCCESS || rc == GGML_EXIT_ABORTED);
+         UNUSED(rc);
+     }
++#endif
+ 
+     ggml_mutex_destroy(&threadpool->mutex);
+     ggml_cond_destroy(&threadpool->cond);
+@@ -3401,6 +3473,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+     struct ggml_threadpool * threadpool = state->threadpool;
+ 
+     ggml_thread_apply_priority(threadpool->prio);
++
++#if defined(__AROS__)
++    // One wake of the worker process: a new graph, or a wake for a graph it has already seen.
++    int n_graph = atomic_load_explicit(&threadpool->n_graph, memory_order_seq_cst);
++    if (n_graph != state->last_graph) {
++        state->last_graph = n_graph;
++        if (state->ith < (int) (n_graph & GGML_THREADPOOL_N_THREADS_MASK)) {
++            ggml_graph_compute_thread(state);
++        }
++    }
++#else
+     if (ggml_thread_cpumask_is_valid(state->cpumask)) {
+         ggml_thread_apply_affinity(state->cpumask);
+     }
+@@ -3429,10 +3512,17 @@ static thread_ret_t ggml_graph_compute_secondary_thread(void* data) {
+             ggml_graph_compute_thread(state);
+         }
+     }
++#endif
+ 
+     return (thread_ret_t) 0;
+ }
+ 
++#if defined(__AROS__)
++static void ggml_aros_worker_run(void * data) {
++    (void) ggml_graph_compute_secondary_thread(data);
++}
++#endif
++
+ // Start processing new graph
+ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int n_threads)
+ {
+@@ -3450,6 +3540,14 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+     // We need the full seq-cst fence here because of the polling threads (used in thread_sync)
+     atomic_store_explicit(&threadpool->n_graph, n_graph, memory_order_seq_cst);
+ 
++#if defined(__AROS__)
++    ggml_mutex_unlock(&threadpool->mutex);
++
++    // A worker that has not taken its last wake yet reads the new n_graph when it does.
++    for (int j = 1; j < threadpool->n_threads; j++) {
++        aros_worker_wake(threadpool->workers[j].thrd);
++    }
++#else
+     if (threadpool->pause) {
+        // Update main thread prio and affinity to match the threadpool settings
+        ggml_thread_apply_priority(threadpool->prio);
+@@ -3464,6 +3562,7 @@ static void ggml_graph_compute_kickoff(struct ggml_threadpool * threadpool, int
+     }
+ 
+     ggml_mutex_unlock(&threadpool->mutex);
++#endif
+ }
+ 
+ #endif // GGML_USE_OPENMP
+@@ -3520,11 +3619,28 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
+ 
+     int32_t cpumask_iter = 0;
+ 
++#if defined(__AROS__)
++    threadpool->aros_reply = aros_worker_reply_new();
++#endif
++
+     for (int j = 1; j < tpp->n_threads; j++) {
+         ggml_thread_cpumask_next(tpp->cpumask, workers[j].cpumask, tpp->strict_cpu, &cpumask_iter);
+ 
++#if defined(__AROS__)
++        // the process gets its CPUs when it is started; ith must be below the thread count of a graph,
++        // so the pool ends before the first worker that did not start
++        workers[j].thrd = threadpool->aros_reply == NULL ? NULL : aros_worker_start("ggml-worker", 512 * 1024,
++            (const unsigned char *) workers[j].cpumask, GGML_MAX_N_THREADS, ggml_aros_worker_run, &workers[j],
++            threadpool->aros_reply);
++        if (workers[j].thrd == NULL) {
++            GGML_LOG_ERROR("%s: %d of %d threads started\n", __func__, j, tpp->n_threads);
++            threadpool->n_threads = j;
++            break;
++        }
++#else
+         int32_t rc = ggml_thread_create(&workers[j].thrd, NULL, ggml_graph_compute_secondary_thread, &workers[j]);
+         GGML_ASSERT(rc == 0);
++#endif
+     }
+ 
+     ggml_thread_cpumask_next(tpp->cpumask, workers[0].cpumask, tpp->strict_cpu, &cpumask_iter);
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.cpp b/ggml/src/ggml-cpu/ggml-cpu.cpp
+index c251c6b..780cd10 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.cpp
++++ b/ggml/src/ggml-cpu/ggml-cpu.cpp
+@@ -37,6 +37,10 @@
+ #    include <sys/types.h>
+ #endif
+ 
++#if defined(__AROS__)
++#    include <proto/exec.h>
++#endif
++
+ // ggml-backend interface
+ 
+ std::vector<ggml_backend_buffer_type_t> & ggml_backend_cpu_get_extra_buffer_types() {
+@@ -369,6 +373,9 @@ static void ggml_backend_cpu_device_get_memory(ggml_backend_dev_t dev, size_t *
+     GlobalMemoryStatusEx(&status);
+     *total = status.ullTotalPhys;
+     *free = status.ullAvailPhys;
++#elif defined(__AROS__)
++    *total = AvailMem(MEMF_ANY | MEMF_TOTAL);
++    *free  = AvailMem(MEMF_ANY);
+ #else
+     long pages = sysconf(_SC_PHYS_PAGES);
+     long page_size = sysconf(_SC_PAGE_SIZE);
+diff --git a/ggml/src/ggml-vulkan/CMakeLists.txt b/ggml/src/ggml-vulkan/CMakeLists.txt
+index d8fa6ef..553a8d4 100644
+--- a/ggml/src/ggml-vulkan/CMakeLists.txt
++++ b/ggml/src/ggml-vulkan/CMakeLists.txt
+@@ -11,7 +11,12 @@ find_package(Vulkan COMPONENTS glslc REQUIRED)
+ if (DEFINED ENV{VULKAN_SDK})
+     list(APPEND CMAKE_PREFIX_PATH "$ENV{VULKAN_SDK}")
+ endif()
+-find_package(SPIRV-Headers CONFIG REQUIRED)
++if (GGML_VULKAN_SPIRV_INCLUDE_DIR AND CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    # the AROS SDK has no SPIRV-Headers package: the headers are given by directory
++    add_library(SPIRV-Headers::SPIRV-Headers INTERFACE IMPORTED)
++else()
++    find_package(SPIRV-Headers CONFIG REQUIRED)
++endif()
+ 
+ if (GGML_VULKAN_SPIRV_INCLUDE_DIR)
+     set_property(TARGET SPIRV-Headers::SPIRV-Headers PROPERTY
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index be7d5bf..89bdad8 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -10,6 +10,10 @@
+ #endif
+ 
+ #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
++#ifdef __AROS__
++// vk::DynamicLoader (dlopen) has no AROS branch; the functions come from libvulkan.a's vkGetInstanceProcAddr
++#define VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL 0
++#endif
+ 
+ #if VK_HEADER_VERSION >= 301
+ namespace vk::detail { class DispatchLoaderDynamic; }
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index dff1f31..bfab036 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -37,6 +37,9 @@
+ #if defined(__gnu_linux__)
+ #include <syscall.h>
+ #endif
++#if defined(__AROS__)
++#include <aros/debug.h>
++#endif
+ 
+ #if defined(__APPLE__)
+ #include <unistd.h>
+@@ -263,12 +266,19 @@ void ggml_abort(const char * file, int line, const char * fmt, ...) {
+     vsnprintf(message + offset, sizeof(message) - offset, fmt, args);
+     va_end(args);
+ 
++#if defined(__AROS__)
++    bug("[ggml][ABORT] %s\n", message);
++#endif
++
+     if (g_abort_callback) {
+         g_abort_callback(message);
+     } else {
+         // default: print error and backtrace to stderr
+         fprintf(stderr, "%s\n", message);
+         ggml_print_backtrace();
++#if defined(__AROS__)
++        fflush(stderr);
++#endif
+     }
+ 
+     abort();
+@@ -378,6 +388,19 @@ void * ggml_aligned_malloc(size_t size) {
+             result = EFAULT;
+             break;
+     }
++  #elif defined(__AROS__)
++    if (size > SIZE_MAX - (size_t) alignment - sizeof(void *)) {
++        GGML_LOG_ERROR("%s: allocation size overflow (attempted to allocate %6.2f MB)\n", __func__, size/(1024.0*1024.0));
++        return NULL;
++    }
++
++    void * raw_memory = malloc(size + (size_t) alignment - 1 + sizeof(void *));
++    int result = raw_memory == NULL ? ENOMEM : 0;
++    if (raw_memory != NULL) {
++        uintptr_t aligned_addr = ((uintptr_t) raw_memory + sizeof(void *) + (uintptr_t) alignment - 1) & ~((uintptr_t) alignment - 1);
++        aligned_memory = (void *) aligned_addr;
++        ((void **) aligned_memory)[-1] = raw_memory;
++    }
+   #else
+     int result = posix_memalign(&aligned_memory, alignment, size);
+   #endif
+@@ -411,6 +434,10 @@ void ggml_aligned_free(void * ptr, size_t size) {
+     if (ptr != NULL) {
+         vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)ptr, size);
+     }
++#elif defined(__AROS__)
++    if (ptr != NULL) {
++        free(((void **) ptr)[-1]);
++    }
+ #else
+     free(ptr);
+ #endif
+@@ -632,6 +659,8 @@ FILE * ggml_fopen(const char * fname, const char * mode) {
+     }
+ 
+     return file;
++#elif defined(__AROS__)
++    return fopen64(fname, mode);
+ #else
+     return fopen(fname, mode);
+ #endif
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 02e4ede..8c15d56 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -15,6 +15,11 @@
+         #include <unistd.h>
+         #include <fcntl.h>
+         #include <sys/stat.h>
++        #if defined(__AROS__)
++            // no mmap and no mlock: unistd.h defines both macros as -1
++            #undef _POSIX_MAPPED_FILES
++            #undef _POSIX_MEMLOCK_RANGE
++        #endif
+         #if defined(_POSIX_MAPPED_FILES)
+             #include <sys/mman.h>
+         #endif
+@@ -41,6 +46,9 @@
+ #ifdef _WIN32
+ #    define llama_mmap_ftell _ftelli64
+ #    define llama_mmap_fseek _fseeki64
++#elif defined(__AROS__)
++#    define llama_mmap_ftell ftello64
++#    define llama_mmap_fseek fseeko64
+ #else
+ #    define llama_mmap_ftell ftello
+ #    define llama_mmap_fseek fseeko
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index ca75d58..0a5dee4 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -563,6 +563,9 @@ llama_model_loader::llama_model_loader(
+ 
+     this->use_mmap      = load_mode == LLAMA_LOAD_MODE_MMAP || load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK || load_mode == LLAMA_LOAD_MODE_AUTO;
+     this->use_direct_io = load_mode == LLAMA_LOAD_MODE_DIRECT_IO;
++#ifdef __AROS__
++    this->use_mmap = false; // AROS has no mmap: the model is always read
++#endif
+ 
+     if (!fname.empty()) {
+         // Load the main GGUF
+diff --git a/tools/completion/CMakeLists.txt b/tools/completion/CMakeLists.txt
+index a310251..fe000f2 100644
+--- a/tools/completion/CMakeLists.txt
++++ b/tools/completion/CMakeLists.txt
+@@ -19,6 +19,9 @@ set(TARGET llama-completion)
+ add_executable(${TARGET} main.cpp)
+ target_link_libraries(${TARGET} PRIVATE llama-completion-impl)
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME LlamaCpp)
++endif()
+ 
+ if(LLAMA_TOOLS_INSTALL)
+     install(TARGETS ${TARGET} RUNTIME)
+diff --git a/tools/completion/completion.cpp b/tools/completion/completion.cpp
+index b5b5daf..509383b 100644
+--- a/tools/completion/completion.cpp
++++ b/tools/completion/completion.cpp
+@@ -16,7 +16,7 @@
+ #include <string>
+ #include <vector>
+ 
+-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
++#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (__AROS__)
+ #include <signal.h>
+ #include <unistd.h>
+ #elif defined (_WIN32)
+@@ -59,7 +59,7 @@ static bool file_is_empty(const std::string & path) {
+     return f.tellg() == 0;
+ }
+ 
+-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
++#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (__AROS__) || defined (_WIN32)
+ static void sigint_handler(int signo) {
+     if (signo == SIGINT) {
+         if (!is_interacting && g_params->interactive) {
+@@ -395,7 +395,7 @@ int llama_completion(int argc, char ** argv) {
+ 
+     // ctrl+C handling
+     {
+-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
++#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (__AROS__)
+         struct sigaction sigint_action;
+         sigint_action.sa_handler = sigint_handler;
+         sigemptyset (&sigint_action.sa_mask);
+@@ -482,7 +482,7 @@ int llama_completion(int argc, char ** argv) {
+                               " - If you want to submit another line, end your input with '\\'.\n";
+         }
+         LOG_INF("== Running in interactive mode. ==\n");
+-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
++#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (__AROS__) || defined (_WIN32)
+         LOG_INF(       " - Press Ctrl+C to interject at any time.\n");
+ #endif
+         LOG_INF(       "%s", control_message);
+diff --git a/tools/llama-bench/llama-bench.cpp b/tools/llama-bench/llama-bench.cpp
+index 981599d..2e911d6 100644
+--- a/tools/llama-bench/llama-bench.cpp
++++ b/tools/llama-bench/llama-bench.cpp
+@@ -394,7 +394,11 @@ static const cmd_params cmd_params_defaults = {
+     /* type_v               */ { GGML_TYPE_F16 },
+     /* n_threads            */ { common_cpu_get_num_math() },
+     /* cpu_mask             */ { "0x0" },
++#ifdef __AROS__
++    /* cpu_strict           */ { common_aros_default_strict() },
++#else
+     /* cpu_strict           */ { false },
++#endif
+     /* poll                 */ { 50 },
+     /* n_gpu_layers         */ { -1 },
+     /* n_cpu_moe            */ { 0 },
+@@ -2388,6 +2392,9 @@ int llama_bench(int argc, char ** argv) {
+         tpp.strict_cpu = t.cpu_strict;
+         tpp.poll       = t.poll;
+         tpp.prio       = params.prio;
++#ifdef __AROS__
++        common_aros_default_mask(tpp.cpumask, tpp.strict_cpu);
++#endif
+ 
+         struct ggml_threadpool * threadpool = ggml_threadpool_new_fn(&tpp);
+         if (!threadpool) {
+diff --git a/tools/mtmd/CMakeLists.txt b/tools/mtmd/CMakeLists.txt
+index 273c514..bfb364d 100644
+--- a/tools/mtmd/CMakeLists.txt
++++ b/tools/mtmd/CMakeLists.txt
+@@ -133,6 +133,11 @@ target_compile_features   (mtmd PRIVATE cxx_std_17)
+ # for M_PI, set here because a unity batch can include <cmath> before the source that needs it
+ target_compile_definitions(mtmd PRIVATE _USE_MATH_DEFINES)
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_compile_definitions(mtmd PRIVATE MA_NO_RUNTIME_LINKING __typedef_TEXT)
++    target_link_libraries(mtmd PRIVATE llama-aros-compat)
++endif()
++
+ if (MTMD_VIDEO)
+     target_compile_definitions(mtmd PRIVATE MTMD_VIDEO)
+ endif()
+diff --git a/tools/server/CMakeLists.txt b/tools/server/CMakeLists.txt
+index 9f9393f..ea99bcc 100644
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -39,6 +39,9 @@ target_include_directories(${TARGET} PRIVATE ../mtmd)
+ target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR})
+ target_link_libraries(${TARGET} PUBLIC llama-common mtmd ${CMAKE_THREAD_LIBS_INIT})
+ target_link_libraries(${TARGET} PRIVATE vendor::hash)
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_link_libraries(${TARGET} PUBLIC llama-aros-sockets)
++endif()
+ 
+ # llama-server-impl: server logic, reusable by app
+ 
+@@ -63,6 +66,11 @@ target_link_libraries(${TARGET} PUBLIC server-context llama-ui cpp-httplib ${CMA
+ 
+ add_dependencies(${TARGET} llama-ui-assets)
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_sources(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/aros/aros-rexx.cpp)
++    target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/vendor/cpp-httplib)
++endif()
++
+ if(LLAMA_TOOLS_INSTALL)
+     install(TARGETS ${TARGET} LIBRARY)
+ endif()
+@@ -76,3 +84,8 @@ install(TARGETS ${TARGET} RUNTIME)
+ 
+ target_link_libraries(${TARGET} PRIVATE llama-server-impl)
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_sources(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/aros/aros-commodity.c)
++    target_include_directories(${TARGET} PRIVATE ${PROJECT_SOURCE_DIR}/aros)
++    set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME LlamaServer)
++endif()
+diff --git a/tools/server/main.cpp b/tools/server/main.cpp
+index 7f17c56..22a4a12 100644
+--- a/tools/server/main.cpp
++++ b/tools/server/main.cpp
+@@ -1,5 +1,37 @@
+ int llama_server(int argc, char ** argv);
+ 
++#if defined(__AROS__)
++#include "aros-commodity.h"
++#include "aros-rexx.h"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++extern "C" void llama_server_aros_break(void);
++
++// The server runs on a thread with the stack it needs. This task waits for the break and for Exchange, which a
++// thread cannot do, and tells the server to stop.
++int main(int argc, char ** argv) {
++    static char descr[80];
++    const char * host = "127.0.0.1";
++    const char * port = "8080";
++
++    aros_wb_args(&argc, &argv);
++    for (int i = 1; i + 1 < argc; i++) {
++        if (strcmp(argv[i], "--host") == 0) host = argv[i + 1];
++        if (strcmp(argv[i], "--port") == 0) port = argv[i + 1];
++        if (strcmp(argv[i], "--ssl-key-file") == 0) llama_rexx_tls(1);
++    }
++    unsigned long rexx = llama_rexx_open(host, atoi(port), llama_server_aros_break);
++    snprintf(descr, sizeof(descr), "OpenAI on %s:%s, ARexx %s", host, port, rexx ? llama_rexx_name() : "(none)");
++    aros_also_wait(rexx, llama_rexx_handle);
++    int rc = aros_commodity_run("LlamaServer", "llama.cpp server", descr, 8UL * 1024 * 1024, llama_server,
++                                llama_server_aros_break, argc, argv);
++    llama_rexx_close();
++    return rc;
++}
++#else
+ int main(int argc, char ** argv) {
+     return llama_server(argc, argv);
+ }
++#endif
+diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
+index 41bf26a..f48b249 100644
+--- a/tools/server/server-http.cpp
++++ b/tools/server/server-http.cpp
+@@ -246,6 +246,14 @@ bool server_http_context::init_listener(const common_params & params) {
+     auto & srv = pimpl->servers.back();
+ 
+ #ifdef CPPHTTPLIB_OPENSSL_SUPPORT
++#if defined(__AROS__) && !defined(OPENSSL_THREADS)
++    // An OpenSSL built without thread support has locks that do nothing; the server answers several connections
++    // at once.
++    if (!params.ssl_file_key.empty() && !params.ssl_file_cert.empty()) {
++        SRV_ERR("%s", "serving HTTPS needs an OpenSSL built with thread support, this one is not\n");
++        return false;
++    }
++#endif
+     if (!params.ssl_file_key.empty() && !params.ssl_file_cert.empty()) {
+         SRV_TRC("running with SSL: key = %s, cert = %s\n", params.ssl_file_key.c_str(), params.ssl_file_cert.c_str());
+         srv = std::make_unique<httplib::SSLServer>(
+diff --git a/tools/server/server-tools.cpp b/tools/server/server-tools.cpp
+index bb26845..088351f 100644
+--- a/tools/server/server-tools.cpp
++++ b/tools/server/server-tools.cpp
+@@ -31,6 +31,12 @@
+ #   include <windows.h>
+ #   include <fcntl.h>
+ #   include <io.h>
++#elif defined(__AROS__)
++// no spawn.h, no sys/wait.h: built without LLAMA_SUBPROCESS
++#   include <cerrno>
++#   include <csignal>
++#   include <fcntl.h>
++#   include <unistd.h>
+ #else
+ #   include <cerrno>
+ #   include <csignal>
+@@ -3017,9 +3023,19 @@ void server_tools::setup(const std::vector<std::string> & enabled_tools,
+     }
+ 
+     if (!enabled_tools.empty()) {
++#if defined(__AROS__)
++        // no subprocess here: the tools that work on files directly are offered, the ones that run a command are not
++        for (const auto & t : enabled_tools) {
++            if (t != "read_file" && t != "file_glob_search" && t != "grep_search" && t != "write_file" && t != "edit_file") {
++                throw std::runtime_error("tool '" + t + "' needs a subprocess, which this build does not have"
++                                         " (available: read_file, file_glob_search, grep_search, write_file, edit_file)");
++            }
++        }
++#else
+         if (!common_subproc::is_supported()) {
+             throw std::runtime_error("subprocess is not enabled on this build");
+         }
++#endif
+ 
+         std::unordered_set<std::string> enabled_set(enabled_tools.begin(), enabled_tools.end());
+         tasks = std::make_unique<tools_tasks>();
+diff --git a/tools/server/server.cpp b/tools/server/server.cpp
+index de5bea8..50b9fca 100644
+--- a/tools/server/server.cpp
++++ b/tools/server/server.cpp
+@@ -342,6 +342,14 @@ static bool server_setup_features(
+     return true;
+ }
+ 
++#if defined(__AROS__)
++// The break and Exchange reach the program's first task, which waits for them (main.cpp): a thread's waits take the
++// break signal for themselves.
++extern "C" void llama_server_aros_break(void) {
++    signal_handler(SIGINT);
++}
++#endif
++
+ static void server_install_signal_handlers() {
+ #if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+     struct sigaction sigint_action;
+@@ -858,7 +866,14 @@ static int server_run(common_params & params, int argc, char ** argv, server_rol
+     switch (role_type) {
+         case SERVER_ROLE_DOWNLOAD: return server_run_download(params, role);
+         case SERVER_ROLE_MEASURE:  return server_run_measure(params, role, models_handler);
++#if defined(__AROS__)
++        // a router runs its models as child processes
++        case SERVER_ROLE_ROUTER:
++            SRV_ERR("%s", "router mode is not available on AROS, give a model (-m)\n");
++            return 1;
++#else
+         case SERVER_ROLE_ROUTER:   return server_run_router(params, argc, argv, opts);
++#endif
+         case SERVER_ROLE_INSTANCE: return server_run_instance(params, role, models_handler, opts);
+     }
+ 
+diff --git a/vendor/cpp-httplib/CMakeLists.txt b/vendor/cpp-httplib/CMakeLists.txt
+index dfe9488..080210e 100644
+--- a/vendor/cpp-httplib/CMakeLists.txt
++++ b/vendor/cpp-httplib/CMakeLists.txt
+@@ -24,6 +24,13 @@ if (WIN32 AND NOT MSVC)
+     target_link_libraries(${TARGET} PUBLIC ws2_32)
+ endif()
+ 
++if (CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_link_libraries(${TARGET} PUBLIC llama-aros-sockets)
++    # the listener waits with a timeout, as on Windows: a close() right after shutdown() does not
++    # always wake a thread that sleeps in accept()
++    target_compile_definitions(${TARGET} PUBLIC CPPHTTPLIB_IDLE_INTERVAL_USECOND=100000)
++endif()
++
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
+ 
+ target_compile_definitions(${TARGET} PRIVATE

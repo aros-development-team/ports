@@ -1,0 +1,15 @@
+diff -ruN a/cmake/deps.cmake b/cmake/deps.cmake
+--- a/cmake/deps.cmake	2026-12-10 21:55:42.959455101 -0600
++++ b/cmake/deps.cmake	2026-12-20 12:11:26.843198645 -0600
+@@ -39,8 +39,9 @@
+ if(WEBP_USE_THREAD)
+   find_package(Threads)
+   if(Threads_FOUND)
+-    # work around cmake bug on QNX (https://cmake.org/Bug/view.php?id=11333)
+-    if(CMAKE_USE_PTHREADS_INIT AND NOT CMAKE_SYSTEM_NAME STREQUAL "QNX")
++    # work around cmake bug on QNX (https://cmake.org/Bug/view.php?id=11333);
++    # the AROS compiler has no -pthread: the library is linked by name
++    if(CMAKE_USE_PTHREADS_INIT AND NOT CMAKE_SYSTEM_NAME MATCHES "^(QNX|AROS)$")
+       set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
+     endif()
+     list(APPEND WEBP_DEP_LIBRARIES Threads::Threads)

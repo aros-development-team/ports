@@ -1,6 +1,6 @@
 /*
  * GutenprintPrefs - settings editor of the Gutenprint printer driver.
- * Copyright (C) 2026 terminills
+ * Copyright (C) 2026-2027 terminills
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the Free
@@ -571,6 +571,39 @@ static int integer_of(Object *o)
 }
 
 /* The controls changed: what the unit is to print to. Another device brings its own settings. */
+static int no_name(const char *s)
+{
+    while (*s == ' ' || *s == '\t')
+        s++;
+    return *s == '\0';
+}
+
+/* "Other device" is showing with nothing written in it: 1 with the reason in why. */
+static int dest_unnamed(char *why, size_t why_size)
+{
+    struct gpdest *d = dest_get(dest_unit());
+    IPTR port = 0, sends = 0;
+
+    if (d == NULL || g.dport == NULL)
+        return 0;
+    get(g.dport, MUIA_Cycle_Active, &port);
+    if (port_device[port] == NULL && no_name(string_of(g.dport_other)))
+    {
+        snprintf(why, why_size, "Write the name of the output device first.");
+        return 1;
+    }
+    if (d->has_sends)
+    {
+        get(g.dsends, MUIA_Cycle_Active, &sends);
+        if (sends_device[sends] == NULL && no_name(string_of(g.dsends_other)))
+        {
+            snprintf(why, why_size, "Write the name of the device the queue sends to first.");
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void edit_dest(void)
 {
     struct gpdest *d = dest_get(dest_unit());
@@ -582,6 +615,12 @@ static void edit_dest(void)
         return;
     get(g.dport, MUIA_Cycle_Active, &port);
     snprintf(device, sizeof(device), "%s", port_device[port] != NULL ? port_device[port] : string_of(g.dport_other));
+    /* "Other device" chosen and no name written yet: the unit keeps its device until there is one */
+    if (no_name(device))
+    {
+        set(g.dport_other, MUIA_ShowMe, TRUE);
+        return;
+    }
     unit = integer_of(g.dport_unit);
     /* a spooler queue or network unit of its own: unit numbers go together unless changed */
     if (strcmp(device, d->port) != 0 && (strcmp(device, "printspool") == 0 || strcmp(device, "ipp") == 0))
@@ -598,6 +637,11 @@ static void edit_dest(void)
     {
         get(g.dsends, MUIA_Cycle_Active, &sends);
         snprintf(device, sizeof(device), "%s", sends_device[sends] != NULL ? sends_device[sends] : string_of(g.dsends_other));
+        if (no_name(device))
+        {
+            set(g.dsends_other, MUIA_ShowMe, TRUE);
+            return;
+        }
         unit = integer_of(g.dsends_unit);
         /* a queue made to print on a network printer: unit numbers go together unless changed */
         if (strcmp(device, "ipp") == 0 && strcmp(d->sends, "ipp") != 0)
@@ -2440,7 +2484,7 @@ int main(void)
         return 20;
     g.app = ApplicationObject,
         MUIA_Application_Title, (IPTR)"GutenprintPrefs",
-        MUIA_Application_Version, (IPTR)"$VER: GutenprintPrefs 0.1 (15.10.2026)",
+        MUIA_Application_Version, (IPTR)"$VER: GutenprintPrefs 0.2 (2.1.2027)",
         MUIA_Application_Description, (IPTR)"Gutenprint printer settings",
         MUIA_Application_Base, (IPTR)"GUTENPRINTPREFS",
         MUIA_Application_Commands, (IPTR)rexx_commands,
@@ -2547,6 +2591,16 @@ int main(void)
             break;
         case 1:
         case 2:
+            {
+                char why[160];
+
+                if (dest_unnamed(why, sizeof(why)))
+                {
+                    set_status(why);
+                    rc = 10;
+                    break;
+                }
+            }
             if (save_to(GP_ENV_DIR) != 0 || (id == 1 && save_to(GP_ENVARC_DIR) != 0))
             {
                 set_status(id == 1 ? "Cannot save to ENVARC:Gutenprint (read-only disk?); "

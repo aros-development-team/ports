@@ -1,6 +1,6 @@
 /*
  * gpdest - where a printer.device unit prints, for GutenprintPrefs.
- * Copyright (C) 2026 terminills
+ * Copyright (C) 2026-2027 terminills
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the Free
@@ -42,9 +42,9 @@ void gpdest_follow(struct gpdest *d);
 /* Re-reads the network printer of the device d's queue sends to. */
 void gpdest_follow_sends(struct gpdest *d);
 
-/* Writes what differs from was (everything with save, ENVARC: too). 0 on success;
-   otherwise a reason in why. */
-int gpdest_store(int unit, const struct gpdest *now, const struct gpdest *was, int save,
+/* Writes what differs from was (everything with save, ENVARC: too) and notes in was
+   each part it stored. 0 on success; otherwise a reason in why. */
+int gpdest_store(int unit, const struct gpdest *now, struct gpdest *was, int save,
     char *why, size_t why_size);
 
 /* The usual chain for a network printer: printer.device unit to printspool.device unit, whose

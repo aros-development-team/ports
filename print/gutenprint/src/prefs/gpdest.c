@@ -1,6 +1,6 @@
 /*
  * gpdest - where a printer.device unit prints, for GutenprintPrefs.
- * Copyright (C) 2026 terminills
+ * Copyright (C) 2026-2027 terminills
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License as published by the Free
@@ -120,11 +120,13 @@ static int write_chunk(struct IFFHandle *iff, LONG id, APTR data, LONG size)
         && PopChunk(iff) == 0;
 }
 
-static int store_chunks(const char *dir, int unit, struct chunks *c)
+/* 0, or the DOS error of the call that failed (ERROR_WRITE_PROTECTED when iffparse gave none). */
+static LONG store_chunks(const char *dir, int unit, struct chunks *c)
 {
     struct prefs_header head = { PHV_CURRENT, 0, { 0, 0, 0, 0 } };
     struct IFFHandle *iff;
     char path[64];
+    LONG err = ERROR_NO_FREE_STORE;
     int ok = 0;
     BPTR fh, lock;
 
@@ -133,13 +135,14 @@ static int store_chunks(const char *dir, int unit, struct chunks *c)
         UnLock(lock);
     prefs_path(path, sizeof(path), dir, unit);
     if ((fh = Open((CONST_STRPTR)path, MODE_NEWFILE)) == BNULL)
-        return 0;
+        return IoErr() != 0 ? IoErr() : ERROR_WRITE_PROTECTED;
     if ((iff = AllocIFF()) != NULL)
     {
         iff->iff_Stream = (IPTR)fh;
         InitIFFasDOS(iff);
         if (OpenIFF(iff, IFFF_WRITE) == 0)
         {
+            SetIoErr(0);
             if (PushChunk(iff, ID_PREF, ID_FORM, IFFSIZE_UNKNOWN) == 0)
             {
                 ok = write_chunk(iff, ID_PRHD, &head, sizeof(head))
@@ -147,6 +150,8 @@ static int store_chunks(const char *dir, int unit, struct chunks *c)
                     && write_chunk(iff, ID_PUNT, &c->unit, sizeof(c->unit))
                     && write_chunk(iff, ID_PDEV, &c->devunit, sizeof(c->devunit))
                     && write_chunk(iff, ID_PGFX, &c->gfx, sizeof(c->gfx));
+                if (!ok)
+                    err = IoErr() != 0 ? IoErr() : ERROR_WRITE_PROTECTED;
                 PopChunk(iff);
             }
             CloseIFF(iff);
@@ -154,7 +159,7 @@ static int store_chunks(const char *dir, int unit, struct chunks *c)
         FreeIFF(iff);
     }
     Close(fh);
-    return ok;
+    return ok ? 0 : err;
 }
 
 static int load_unit(int unit, struct chunks *c)
@@ -294,13 +299,16 @@ static int query(const char *device, int unit, char *target, LONG *target_unit,
     return r;
 }
 
-static LONG apply(const char *device, int unit, struct TagItem *tags)
+/* 0 or the device's io_Error; *opened tells an error of the command from a device that did not open. */
+static LONG apply(const char *device, int unit, struct TagItem *tags, int *opened)
 {
     struct IOStdReq *io;
     LONG err;
 
+    *opened = 0;
     if ((io = open_settings(device, unit)) == NULL)
         return IOERR_OPENFAIL;
+    *opened = 1;
     io->io_Command = PRD_SETDESTINATION;
     io->io_Data = tags;
     io->io_Length = 0;
@@ -391,44 +399,97 @@ void gpdest_network(struct gpdest *d, int unit, const char *uri, const char *nam
     snprintf(d->format, sizeof(d->format), "%s", format != NULL ? format : "");
 }
 
-static void fail(char *why, size_t why_size, const char *what, LONG err)
+/* A failure of dos.library: its own text for the code the failing call left. */
+static void fail_dos(char *why, size_t why_size, const char *what, LONG doserr)
 {
     char reason[100];
 
-    if (IoErr() != 0 && Fault(IoErr(), NULL, (STRPTR)reason, sizeof(reason)))
+    if (doserr != 0 && Fault(doserr, NULL, (STRPTR)reason, sizeof(reason)))
         snprintf(why, why_size, "%s: %s", what, reason);
     else
-        snprintf(why, why_size, "%s (error %ld)", what, (long)err);
+        snprintf(why, why_size, "%s (DOS error %ld)", what, (long)doserr);
 }
 
-int gpdest_store(int unit, const struct gpdest *now, const struct gpdest *was, int save,
+/* A failure of a device command: io_Error, which is not a DOS code. */
+static void fail_io(char *why, size_t why_size, const char *what, const char *device, int unit, int opened, LONG ioerr)
+{
+    const char *meaning = NULL;
+
+    if (!opened)
+    {
+        snprintf(why, why_size, "%s: %s.device unit %d cannot be opened", what, device, unit);
+        return;
+    }
+    switch (ioerr)
+    {
+        case IOERR_OPENFAIL: meaning = "open failed"; break;
+        case IOERR_ABORTED: meaning = "aborted"; break;
+        case IOERR_NOCMD: meaning = "command not supported"; break;
+        case IOERR_BADLENGTH: meaning = "bad length"; break;
+        case IOERR_BADADDRESS: meaning = "not accepted"; break;
+        case IOERR_UNITBUSY: meaning = "unit busy"; break;
+        case PDERR_INTERNALMEMORY:
+        case PDERR_BUFFERMEMORY: meaning = "not enough memory"; break;
+    }
+    if (meaning != NULL)
+        snprintf(why, why_size, "%s: %s.device unit %d reported error %ld (%s)", what, device, unit, (long)ioerr, meaning);
+    else
+        snprintf(why, why_size, "%s: %s.device unit %d reported error %ld", what, device, unit, (long)ioerr);
+}
+
+static int blank(const char *s)
+{
+    while (*s == ' ' || *s == '\t')
+        s++;
+    return *s == '\0';
+}
+
+int gpdest_store(int unit, const struct gpdest *now, struct gpdest *was, int save,
     char *why, size_t why_size)
 {
+    int port_moved = strcmp(now->port, was->port) != 0 || now->port_unit != was->port_unit;
     char devname[80];
+    int opened;
     LONG err;
 
+    /* no name is never written: refused when it was set here, left alone when it was found so */
+    if (blank(now->port) && strcmp(now->port, was->port) != 0)
+    {
+        snprintf(why, why_size, "The output device has no name");
+        return 1;
+    }
+    if (now->has_sends && blank(now->sends) && strcmp(now->sends, was->sends) != 0)
+    {
+        snprintf(why, why_size, "The print queue has no device to send its jobs to");
+        return 1;
+    }
+
     /* the unit's output device, the rest of its preferences as they are */
-    if (save || strcmp(now->port, was->port) != 0 || now->port_unit != was->port_unit)
+    if (!blank(now->port) && (save || port_moved))
     {
         struct chunks c;
 
         load_unit(unit, &c);
         if (strlen(now->port) + 8 > sizeof(c.unit.pu_DeviceName))
         {
-            fail(why, why_size, "The output device's name is too long", 0);
+            snprintf(why, why_size, "The output device's name is too long");
             return 1;
         }
         memset(c.unit.pu_DeviceName, 0, sizeof(c.unit.pu_DeviceName));
         snprintf((char *)c.unit.pu_DeviceName, sizeof(c.unit.pu_DeviceName), "%s.device", now->port);
         c.unit.pu_UnitNum = AROS_LONG2BE(now->port_unit);
-        if (!store_chunks("ENV:", unit, &c) || (save && !store_chunks("ENVARC:", unit, &c)))
+        if ((err = store_chunks("ENV:", unit, &c)) != 0 || (save && (err = store_chunks("ENVARC:", unit, &c)) != 0))
         {
-            fail(why, why_size, "Cannot write the printer preferences", 0);
+            fail_dos(why, why_size, "Cannot write the printer preferences", err);
             return 1;
         }
+        /* what is stored is what was: a later part that fails must not hide this one */
+        snprintf(was->port, sizeof(was->port), "%s", now->port);
+        was->port_unit = now->port_unit;
     }
-    if (now->has_sends && (save || strcmp(now->sends, was->sends) != 0 || now->sends_unit != was->sends_unit
-        || strcmp(now->port, was->port) != 0 || now->port_unit != was->port_unit))
+    if (now->has_sends && !blank(now->port) && !blank(now->sends)
+        && (save || strcmp(now->sends, was->sends) != 0 || now->sends_unit != was->sends_unit || port_moved
+        || !was->has_sends))
     {
         struct TagItem tags[] = {
             { PDA_Device, (IPTR)devname },
@@ -438,11 +499,15 @@ int gpdest_store(int unit, const struct gpdest *now, const struct gpdest *was, i
         };
 
         snprintf(devname, sizeof(devname), "%s.device", now->sends);
-        if ((err = apply(now->port, now->port_unit, tags)) != 0)
+        if ((err = apply(now->port, now->port_unit, tags, &opened)) != 0)
         {
-            fail(why, why_size, "The print queue refused where to send its jobs", err);
+            fail_io(why, why_size, "The print queue's target was not set", now->port, now->port_unit,
+                opened, err);
             return 1;
         }
+        was->has_sends = 1;
+        snprintf(was->sends, sizeof(was->sends), "%s", now->sends);
+        was->sends_unit = now->sends_unit;
     }
     if (now->has_printer)
     {
@@ -469,9 +534,10 @@ int gpdest_store(int unit, const struct gpdest *now, const struct gpdest *was, i
         {
             tags[n].ti_Tag = PDA_Save; tags[n++].ti_Data = save;
             tags[n].ti_Tag = TAG_DONE;
-            if ((err = apply(now->printer_dev, now->printer_unit, tags)) != 0)
+            if ((err = apply(now->printer_dev, now->printer_unit, tags, &opened)) != 0)
             {
-                fail(why, why_size, "The network printer could not be set", err);
+                fail_io(why, why_size, "The network printer could not be set", now->printer_dev, now->printer_unit,
+                    opened, err);
                 return 1;
             }
         }
